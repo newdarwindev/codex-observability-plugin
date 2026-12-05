@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { setDefaultResultOrder } from "node:dns";
 import { setupInstrumentation } from "./instrumentation.js";
 import { readExternalParentSpanContext } from "./parent-context.js";
 import { markTurnUploaded } from "./sidecar.js";
@@ -26,6 +27,9 @@ let failOnError = process.env.LANGFUSE_CODEX_FAIL_ON_ERROR === "true";
  * hook failures instead.
  */
 export async function runHook(): Promise<void> {
+  // Link-local IPv6 answers can precede a reachable IPv4 address on .local
+  // hosts. Node's fetch then fails before the exporter reaches Langfuse.
+  setDefaultResultOrder("ipv4first");
   if (process.env.LANGFUSE_CODEX_WORKER_JOB) {
     await runWorker(process.env.LANGFUSE_CODEX_WORKER_JOB);
     return;

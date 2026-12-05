@@ -4,6 +4,7 @@ import * as os$1 from "node:os";
 import * as path$1 from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
+import { setDefaultResultOrder } from "node:dns";
 import * as fs from "fs";
 import * as zlib from "zlib";
 import { Readable } from "stream";
@@ -36054,6 +36055,7 @@ let failOnError = process.env.LANGFUSE_CODEX_FAIL_ON_ERROR === "true";
 * hook failures instead.
 */
 async function runHook() {
+	setDefaultResultOrder("ipv4first");
 	if (process.env.LANGFUSE_CODEX_WORKER_JOB) {
 		await runWorker(process.env.LANGFUSE_CODEX_WORKER_JOB);
 		return;
