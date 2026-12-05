@@ -30,10 +30,16 @@ def main() -> int:
     home = Path.home()
     sessions = home / ".codex" / "sessions"
     bundle = Path(sys.argv[1])
+    node = sys.argv[2] if len(sys.argv) > 2 else "node"
     now = time.time()
     failures = 0
     recovered = 0
-    for path in sessions.glob("*/*/*/*.jsonl"):
+    paths = sorted(
+        sessions.glob("*/*/*/*.jsonl"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    for path in paths:
         age = now - path.stat().st_mtime
         if not 120 <= age <= 2 * 86400:
             continue
@@ -48,16 +54,20 @@ def main() -> int:
         env["LANGFUSE_CODEX_ASYNC"] = "false"
         env["LANGFUSE_CODEX_FAIL_ON_ERROR"] = "true"
         env.pop("LANGFUSE_CODEX_SCAN_QUEUE", None)
-        result = subprocess.run(
-            ["node", str(bundle)],
-            input=json.dumps({"transcript_path": str(path)}),
-            text=True,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-        if result.returncode:
+        try:
+            result = subprocess.run(
+                [node, str(bundle)],
+                input=json.dumps({"transcript_path": str(path)}),
+                text=True,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                timeout=900,
+                check=False,
+            )
+            failed = result.returncode != 0
+        except subprocess.TimeoutExpired:
+            failed = True
+        if failed:
             failures += 1
             print(f"trace recovery failed for {path.name}", file=sys.stderr)
         else:
