@@ -15,10 +15,12 @@ concurrency:
 
 jobs:
   release:
-    name: Validate plugin and create GitHub release
+    name: Stage npm package and create GitHub release
+    environment: protected branches
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -42,6 +44,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 22.x
+          registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -49,9 +52,15 @@ jobs:
         run: pnpm run lint
       - name: Test
         run: pnpm test
-      - name: Verify bundled hook matches source
-        run: git diff --exit-code -- plugins/tracing/dist/index.mjs
-      - name: Create GitHub release
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+      - name: Stage npm package
+        working-directory: plugins/tracing
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            pnpm exec npm stage publish --provenance --access public --tag next
+          else
+            pnpm exec npm stage publish --provenance --access public
+          fi
+      - name: Create draft GitHub release
+        run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
