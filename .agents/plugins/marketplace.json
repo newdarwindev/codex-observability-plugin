@@ -1,5 +1,5 @@
 {
-  "name": "codex-observability-plugin",
+  "name": "codex-observability-reliable",
   "interface": {
     "displayName": "Langfuse"
   },
@@ -7,8 +7,10 @@
     {
       "name": "tracing",
       "source": {
-        "source": "npm",
-        "package": "@langfuse/codex-observability-plugin"
+        "source": "git-subdir",
+        "url": "https://github.com/newdarwindev/codex-observability-plugin.git",
+        "path": "./plugins/tracing",
+        "ref": "v0.4.4"
       },
       "policy": {
         "installation": "AVAILABLE",

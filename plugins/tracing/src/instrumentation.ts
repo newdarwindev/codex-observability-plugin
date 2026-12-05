@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { LangfuseSpanProcessor } from "@langfuse/otel";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { setLangfuseTracerProvider } from "@langfuse/tracing";
 import {
   defaultResource,
@@ -9,6 +11,7 @@ import {
   resourceFromAttributes,
 } from "@opentelemetry/resources";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 
 import type { Config } from "./config.js";
 
@@ -45,6 +48,41 @@ export type Instrumentation = {
 
 const DEFAULT_SERVICE_NAME = "codex";
 
+class SerialExporter implements SpanExporter {
+  private pending: Promise<void> = Promise.resolve();
+
+  constructor(private readonly delegate: SpanExporter) {}
+
+  export(spans: ReadableSpan[], callback: (result: ExportResult) => void): void {
+    const send = () =>
+      new Promise<void>((resolve) => {
+        try {
+          this.delegate.export(spans, (result) => {
+            try {
+              callback(result);
+            } finally {
+              resolve();
+            }
+          });
+        } catch (error) {
+          callback({ code: ExportResultCode.FAILED, error: error as Error });
+          resolve();
+        }
+      });
+    this.pending = this.pending.then(send, send);
+  }
+
+  async forceFlush(): Promise<void> {
+    await this.pending;
+    await this.delegate.forceFlush?.();
+  }
+
+  async shutdown(): Promise<void> {
+    await this.pending;
+    await this.delegate.shutdown();
+  }
+}
+
 function buildResource() {
   return defaultResource()
     .merge(resourceFromAttributes({ "service.name": DEFAULT_SERVICE_NAME }))
@@ -66,12 +104,22 @@ function buildResource() {
  * `shutdown()` below calls `forceFlush()` before the process exits.
  */
 export function setupInstrumentation(config: Config): Instrumentation {
+  const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");
+  const exporter = new SerialExporter(
+    new OTLPTraceExporter({
+      url: `${config.base_url.replace(/\/$/, "")}/api/public/otel/v1/traces`,
+      headers: { Authorization: `Basic ${auth}`, "x-langfuse-ingestion-version": "4" },
+      timeoutMillis: 15_000,
+    }),
+  );
   const spanProcessor = new LangfuseSpanProcessor({
     publicKey: config.public_key,
     secretKey: config.secret_key,
     baseUrl: config.base_url,
     environment: config.environment,
     exportMode: "batched",
+    exporter,
+    flushAt: 64,
     shouldExportSpan: () => true,
   });
 

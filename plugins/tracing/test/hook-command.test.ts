@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
@@ -33,7 +34,7 @@ function runShellCommand(
   return new Promise((resolve, reject) => {
     const child = spawn(command, {
       cwd: options.cwd,
-      env: options.env,
+      env: { LANGFUSE_CODEX_ASYNC: "false", ...options.env },
       shell: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -67,6 +68,108 @@ afterEach(() => {
 });
 
 describe("bundled Stop hook command", () => {
+  it("retries a queued turn after the hook exits", async () => {
+    const codexHome = makeTempDir("lf-codex-home-");
+    const sessionsDir = path.join(codexHome, "sessions", "2026", "06", "03");
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const rollout = path.join(sessionsDir, "rollout.jsonl");
+    const timestamp = "2026-06-03T12:00:00.000Z";
+    fs.writeFileSync(
+      rollout,
+      [
+        JSON.stringify({ timestamp, type: "session_meta", payload: { id: "sess-async" } }),
+        JSON.stringify({
+          timestamp,
+          type: "event_msg",
+          payload: { type: "task_started", turn_id: "turn-async" },
+        }),
+        JSON.stringify({
+          timestamp,
+          type: "event_msg",
+          payload: { type: "user_message", message: "Test" },
+        }),
+        JSON.stringify({
+          timestamp,
+          type: "event_msg",
+          payload: { type: "agent_message", message: "Done" },
+        }),
+      ].join("\n") + "\n",
+    );
+    const jobName = createHash("sha256").update(rollout).digest("hex");
+    const staleLock = path.join(codexHome, ".codex", "langfuse-queue", `${jobName}.json.lock`);
+    fs.mkdirSync(staleLock, { recursive: true });
+    fs.writeFileSync(path.join(staleLock, "pid"), "999999");
+    let attempts = 0;
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        attempts++;
+        res.writeHead(attempts === 1 ? 400 : 200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      const result = await runShellCommand(readHookCommand(), {
+        cwd: codexHome,
+        env: {
+          ...process.env,
+          PLUGIN_ROOT: pluginRootDir,
+          HOME: codexHome,
+          CODEX_HOME: codexHome,
+          TRACE_TO_LANGFUSE: "true",
+          LANGFUSE_CODEX_ASYNC: "true",
+          LANGFUSE_PUBLIC_KEY: "pk-lf-test",
+          LANGFUSE_SECRET_KEY: "sk-lf-test",
+          LANGFUSE_BASE_URL: `http://127.0.0.1:${port}`,
+        },
+        input: JSON.stringify({ transcript_path: rollout, turn_id: "turn-async" }),
+      });
+      expect(result.code).toBe(0);
+      const deadline = Date.now() + 10_000;
+      while (!fs.existsSync(`${rollout}.langfuse`) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(fs.readFileSync(`${rollout}.langfuse`, "utf8")).toContain("turn-async");
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      while (fs.existsSync(staleLock) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(fs.existsSync(staleLock)).toBe(false);
+      fs.rmSync(`${rollout}.langfuse`);
+      const queuedJob = path.join(codexHome, ".codex", "langfuse-queue", `${jobName}.json`);
+      fs.writeFileSync(
+        queuedJob,
+        JSON.stringify({ transcript_path: rollout, turn_id: "turn-async" }),
+      );
+      const scan = await runShellCommand(readHookCommand(), {
+        cwd: codexHome,
+        env: {
+          ...process.env,
+          PLUGIN_ROOT: pluginRootDir,
+          HOME: codexHome,
+          CODEX_HOME: codexHome,
+          LANGFUSE_CODEX_SCAN_QUEUE: "true",
+          TRACE_TO_LANGFUSE: "true",
+          LANGFUSE_PUBLIC_KEY: "pk-lf-test",
+          LANGFUSE_SECRET_KEY: "sk-lf-test",
+          LANGFUSE_BASE_URL: `http://127.0.0.1:${port}`,
+        },
+        input: "",
+      });
+      expect(scan.code).toBe(0);
+      const scanDeadline = Date.now() + 10_000;
+      while (fs.existsSync(queuedJob) && Date.now() < scanDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(fs.existsSync(queuedJob)).toBe(false);
+      expect(attempts).toBeGreaterThanOrEqual(3);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
+
   it("runs from an arbitrary session cwd via PLUGIN_ROOT instead of a relative repo path", async () => {
     const codexHome = makeTempDir("lf-codex-home-");
     const sessionCwd = makeTempDir("lf-codex-cwd-");

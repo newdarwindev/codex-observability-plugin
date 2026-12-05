@@ -469,6 +469,7 @@ async function emitTurn(
     unannouncedSubagents?: SubagentRollout[];
     inheritableTurnIds?: ReadonlySet<string>;
     historyPrefix?: ChatMlMessage[];
+    onProgress?: () => Promise<void>;
   },
 ): Promise<void> {
   const isSubagent = sessionMeta.isSubagentThread === true || ctx.parentObservation != null;
@@ -556,12 +557,14 @@ async function emitTurn(
         },
       );
 
-      for (const tc of step.toolCalls) {
+      for (const [toolIndex, tc] of step.toolCalls.entries()) {
         const observation = emitToolCall(tc, root, step.endTime);
         if (tc.name === "spawn_agent") spawnObservations.set(tc.callId, observation);
+        if ((toolIndex + 1) % 64 === 0) await ctx.onProgress?.();
       }
 
       generation.end(new Date(generationEnd(step)));
+      await ctx.onProgress?.();
       turnMessages.push(assistantMessage(step), ...toolMessages(step));
     }
 
@@ -584,6 +587,7 @@ async function emitTurn(
         subagentIndex: ctx.subagentIndex,
         seenThreadIds: ctx.seenThreadIds,
         ancestorTurnIds: ctx.inheritableTurnIds,
+        onProgress: ctx.onProgress,
       });
       seedIds(seedBeforeChild);
     }
@@ -600,7 +604,7 @@ async function emitTurn(
 
   root.end(new Date(turn.endTime));
   seedIds(outerSeed);
-  if (failure && ctx.config.fail_on_error) throw failure;
+  if (failure && (ctx.config.fail_on_error || ctx.onProgress)) throw failure;
 }
 
 function emitToolCall(
@@ -683,6 +687,7 @@ export async function convertRollout(
     stoppedTurnId?: string;
     /** Awaited after each exported turn, before the next one is converted. */
     onTurnExported?: (turnId: string) => Promise<void>;
+    onProgress?: () => Promise<void>;
   },
 ): Promise<string[]> {
   const { sessionMeta, turns } = parseSession(await loadSession(rolloutFile));
@@ -761,6 +766,7 @@ export async function convertRollout(
         unannouncedSubagents: subagentsFor(turnIndex),
         inheritableTurnIds,
         historyPrefix: historyPrefixes[turnIndex],
+        onProgress: options.onProgress,
       });
     }
     return [];
@@ -798,6 +804,7 @@ export async function convertRollout(
         unannouncedSubagents: subagentsFor(turnIndex),
         inheritableTurnIds,
         historyPrefix: historyPrefixes[turnIndex],
+        onProgress: options.onProgress,
       });
 
     if (attached) {
