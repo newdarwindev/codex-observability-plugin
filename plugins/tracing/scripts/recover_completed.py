@@ -9,6 +9,12 @@ import sys
 import time
 
 
+def export_timeout(size_bytes: int) -> int:
+    """Allow large transcripts to finish while bounding a stuck replay."""
+    chunk = 32 * 1024 * 1024
+    return min(10800, max(3600, ((size_bytes + chunk - 1) // chunk) * 1800))
+
+
 def completed_turns(path: Path) -> set[str]:
     turns = set()
     with path.open(encoding="utf-8", errors="replace") as transcript:
@@ -61,7 +67,7 @@ def main() -> int:
                 text=True,
                 env=env,
                 stdout=subprocess.DEVNULL,
-                timeout=900,
+                timeout=export_timeout(path.stat().st_size),
                 check=False,
             )
             failed = result.returncode != 0
