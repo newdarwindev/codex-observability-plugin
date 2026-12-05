@@ -77,6 +77,12 @@ async function queueHook(input: HookInput): Promise<void> {
     await file.close();
   }
   await fs.rename(temporary, job);
+  const directoryHandle = await fs.open(directory, "r");
+  try {
+    await directoryHandle.sync();
+  } finally {
+    await directoryHandle.close();
+  }
   startWorker(job);
 }
 
@@ -135,16 +141,22 @@ async function runWorker(job: string): Promise<void> {
         }
         delay = 1_000;
       } catch (error) {
+        const previous = await fs
+          .readFile(`${job}.status`, "utf8")
+          .then((value) => JSON.parse(value) as { attempts?: number })
+          .catch(() => ({ attempts: 0 }));
+        const retryInMs = Math.floor(delay * (0.75 + Math.random() * 0.5));
         await fs.writeFile(
           `${job}.status`,
           JSON.stringify({
             failedAt: new Date().toISOString(),
             message: error instanceof Error ? error.message : String(error),
-            retryInMs: delay,
+            attempts: (previous.attempts ?? 0) + 1,
+            retryInMs,
           }),
           { mode: 0o600 },
         );
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await new Promise((resolve) => setTimeout(resolve, retryInMs));
         delay = Math.min(delay * 2, 60_000);
       }
     }
@@ -178,8 +190,8 @@ async function exportHook(hookInput: HookInput, reportFailure = false): Promise<
     debugLog("trace_seed ignored: an external parent trace context takes precedence");
   }
 
-  const instrumentation = setupInstrumentation(config);
   const transcriptPath = hookInput.transcript_path;
+  const instrumentation = setupInstrumentation(config, transcriptPath);
   let failure: unknown;
 
   try {

@@ -71,6 +71,14 @@ The remaining options are settable both ways, as a `langfuse.json` key or as the
 
 Everything the plugin traces is uploaded to Langfuse, including prompts and tool inputs and outputs, so do not enable it for sessions containing data you do not want stored there.
 
+## Delivery recovery and monitoring
+
+The Stop hook saves each rollout in `~/.codex/langfuse-queue` before starting a detached upload worker. Failed jobs remain there for retry. A turn is recorded in `<rollout>.langfuse` only after its trace batches and media uploads succeed. Attachment outcomes are recorded separately in `<rollout>.langfuse-media`, one receipt per media ID. Both receipts use atomic replacement and a lock for each record.
+
+Run `LANGFUSE_CODEX_SCAN_QUEUE=true node plugins/tracing/dist/index.mjs` on a timer to restart queued jobs after a crash or reboot. Run `python3 plugins/tracing/scripts/recover_completed.py plugins/tracing/dist/index.mjs node` on the same timer to discover completed turns without a checkpoint from the last 30 days. These commands can be used in a systemd user timer or a macOS LaunchAgent.
+
+Run `python3 plugins/tracing/scripts/monitor_delivery.py <CA certificate>` on an independent timer. It writes `~/.codex/langfuse-monitor.json` with queue depth, oldest pending age, failed attempts, media failures, the latest verified backend receipt, and p95 backend visibility delay for up to 20 recent completed turns. It prints an alert and exits with status 2 when a turn or media upload stays pending for more than 60 seconds, or a checkpointed recent turn is not visible after 60 seconds. The healthy-network visibility target is p95 below 10 seconds. The monitor reads credentials from `~/.codex/langfuse.json` and passes them to `curl` through standard input.
+
 ## Contributing
 
 See the [contributing guide](./CONTRIBUTING.md).

@@ -69,8 +69,22 @@ def main() -> int:
             failed = True
         if failed:
             failures += 1
+            status = Path(f"{path}.langfuse-recovery-status")
+            try:
+                previous = json.loads(status.read_text())
+            except (OSError, json.JSONDecodeError):
+                previous = {}
+            status.write_text(
+                json.dumps(
+                    {
+                        "attempts": previous.get("attempts", 0) + 1,
+                        "failedAt": time.time(),
+                    }
+                )
+            )
             print(f"trace recovery failed for {path.name}", file=sys.stderr)
         else:
+            Path(f"{path}.langfuse-recovery-status").unlink(missing_ok=True)
             recovered += 1
     print(f"trace recovery: {recovered} sessions replayed, {failures} failed")
     return 1 if failures else 0

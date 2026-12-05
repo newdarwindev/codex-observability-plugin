@@ -34843,9 +34843,75 @@ var require_src = /* @__PURE__ */ __commonJSMin(((exports) => {
 }));
 
 //#endregion
-//#region src/instrumentation.ts
+//#region src/media-receipts.ts
 var import_src = require_src$6();
 var import_src$1 = require_src();
+/** One durable receipt per attachment, independent of the turn checkpoint. */
+var MediaReceiptLedger = class {
+	directory;
+	constructor(rolloutFile) {
+		this.directory = `${rolloutFile}.langfuse-media`;
+	}
+	async record(receipt) {
+		await fs$1.mkdir(this.directory, {
+			recursive: true,
+			mode: 448
+		});
+		const name = createHash("sha256").update(receipt.mediaId).digest("hex");
+		const destination = `${this.directory}/${name}.json`;
+		const lock = `${destination}.lock`;
+		let acquired = false;
+		for (let attempt = 0; attempt < 100; attempt++) try {
+			await fs$1.mkdir(lock);
+			acquired = true;
+			break;
+		} catch (error) {
+			if (error.code !== "EEXIST") throw error;
+			if (Date.now() - (await fs$1.stat(lock)).mtimeMs > 6e4) await fs$1.rm(lock, {
+				recursive: true,
+				force: true
+			});
+			else await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		if (!acquired) throw new Error(`Media receipt lock timed out: ${name}`);
+		try {
+			if (receipt.state === "failed") {
+				const old = await fs$1.readFile(destination, "utf8").catch((error) => {
+					if (error.code === "ENOENT") return null;
+					throw error;
+				});
+				if (old && JSON.parse(old).state === "uploaded") return;
+			}
+			const temporary = `${destination}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+			try {
+				const file = await fs$1.open(temporary, "wx", 384);
+				try {
+					await file.writeFile(JSON.stringify(receipt));
+					await file.sync();
+				} finally {
+					await file.close();
+				}
+				await fs$1.rename(temporary, destination);
+				const directory = await fs$1.open(this.directory, "r");
+				try {
+					await directory.sync();
+				} finally {
+					await directory.close();
+				}
+			} finally {
+				await fs$1.rm(temporary, { force: true });
+			}
+		} finally {
+			await fs$1.rm(lock, {
+				recursive: true,
+				force: true
+			});
+		}
+	}
+};
+
+//#endregion
+//#region src/instrumentation.ts
 const TRACE_ID_HEX_CHARS = 32;
 const SPAN_ID_HEX_CHARS = 16;
 let idSeed;
@@ -34898,18 +34964,34 @@ var SerialExporter = class {
 		await this.delegate.shutdown();
 	}
 };
-function trackMediaFailures(spanProcessor) {
+function trackMediaFailures(spanProcessor, ledger) {
 	const service = spanProcessor.mediaService;
 	const failures = [];
 	service.handleUpload = async (args) => {
+		let mediaId = `unknown:${args.traceId}:${args.observationId ?? ""}:${args.field}`;
+		let sha256 = null;
+		const receipt = (state, error) => ({
+			mediaId,
+			sha256,
+			traceId: args.traceId,
+			observationId: args.observationId,
+			field: args.field,
+			state,
+			updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+			...error === void 0 ? {} : { error: error instanceof Error ? error.message : String(error) }
+		});
 		try {
+			mediaId = await args.media.getId() ?? mediaId;
+			sha256 = await args.media.getSha256Hash() ?? null;
 			await uploadMedia({
 				...args,
 				apiClient: service.apiClient,
 				logger: service.logger
 			});
+			await ledger?.record(receipt("uploaded"));
 		} catch (error) {
 			failures.push(error);
+			await ledger?.record(receipt("failed", error));
 			throw error;
 		}
 	};
@@ -34935,7 +35017,7 @@ function buildResource() {
 * between turns keeps a backlog of pending turns from piling up in memory.
 * `shutdown()` below calls `forceFlush()` before the process exits.
 */
-function setupInstrumentation(config) {
+function setupInstrumentation(config, rolloutFile) {
 	const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");
 	const exporter = new SerialExporter(new import_src$3.OTLPTraceExporter({
 		url: `${config.base_url.replace(/\/$/, "")}/api/public/otel/v1/traces`,
@@ -34955,7 +35037,7 @@ function setupInstrumentation(config) {
 		flushAt: 64,
 		shouldExportSpan: () => true
 	});
-	const checkMedia = trackMediaFailures(spanProcessor);
+	const checkMedia = trackMediaFailures(spanProcessor, rolloutFile ? new MediaReceiptLedger(rolloutFile) : void 0);
 	const provider = new import_src$1.NodeTracerProvider({
 		resource: buildResource(),
 		spanProcessors: [spanProcessor],
@@ -35078,7 +35160,51 @@ async function loadUploadedTurnIds(rolloutFile) {
 	}
 }
 async function markTurnUploaded(rolloutFile, turnId) {
-	await fs$1.appendFile(`${rolloutFile}.langfuse`, `${turnId}\n`, "utf-8");
+	const destination = `${rolloutFile}.langfuse`;
+	const lock = `${destination}.lock`;
+	let acquired = false;
+	for (let attempt = 0; attempt < 100; attempt++) try {
+		await fs$1.mkdir(lock);
+		acquired = true;
+		break;
+	} catch (error) {
+		if (error.code !== "EEXIST") throw error;
+		if (Date.now() - (await fs$1.stat(lock)).mtimeMs > 6e4) await fs$1.rm(lock, {
+			recursive: true,
+			force: true
+		});
+		else await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+	if (!acquired) throw new Error(`Turn checkpoint lock timed out: ${path$1.basename(rolloutFile)}`);
+	try {
+		const uploaded = await loadUploadedTurnIds(rolloutFile);
+		if (uploaded.has(turnId)) return;
+		uploaded.add(turnId);
+		const temporary = `${destination}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+		try {
+			const file = await fs$1.open(temporary, "wx", 384);
+			try {
+				await file.writeFile(`${[...uploaded].join("\n")}\n`);
+				await file.sync();
+			} finally {
+				await file.close();
+			}
+			await fs$1.rename(temporary, destination);
+			const directory = await fs$1.open(path$1.dirname(destination), "r");
+			try {
+				await directory.sync();
+			} finally {
+				await directory.close();
+			}
+		} finally {
+			await fs$1.rm(temporary, { force: true });
+		}
+	} finally {
+		await fs$1.rm(lock, {
+			recursive: true,
+			force: true
+		});
+	}
 }
 
 //#endregion
@@ -36101,6 +36227,12 @@ async function queueHook(input) {
 		await file.close();
 	}
 	await fs$1.rename(temporary, job);
+	const directoryHandle = await fs$1.open(directory, "r");
+	try {
+		await directoryHandle.sync();
+	} finally {
+		await directoryHandle.close();
+	}
 	startWorker(job);
 }
 function startWorker(job) {
@@ -36157,12 +36289,15 @@ async function runWorker(job) {
 				}
 				delay = 1e3;
 			} catch (error) {
+				const previous = await fs$1.readFile(`${job}.status`, "utf8").then((value) => JSON.parse(value)).catch(() => ({ attempts: 0 }));
+				const retryInMs = Math.floor(delay * (.75 + Math.random() * .5));
 				await fs$1.writeFile(`${job}.status`, JSON.stringify({
 					failedAt: (/* @__PURE__ */ new Date()).toISOString(),
 					message: error instanceof Error ? error.message : String(error),
-					retryInMs: delay
+					attempts: (previous.attempts ?? 0) + 1,
+					retryInMs
 				}), { mode: 384 });
-				await new Promise((resolve) => setTimeout(resolve, delay));
+				await new Promise((resolve) => setTimeout(resolve, retryInMs));
 				delay = Math.min(delay * 2, 6e4);
 			}
 		}
@@ -36193,8 +36328,8 @@ async function exportHook(hookInput, reportFailure = false) {
 	}
 	const parentSpanContext = readExternalParentSpanContext(process.env, config.fail_on_error);
 	if (parentSpanContext && config.trace_seed) debugLog("trace_seed ignored: an external parent trace context takes precedence");
-	const instrumentation = setupInstrumentation(config);
 	const transcriptPath = hookInput.transcript_path;
+	const instrumentation = setupInstrumentation(config, transcriptPath);
 	let failure;
 	try {
 		await convertRollout(transcriptPath, {

@@ -122,6 +122,12 @@ describe("bundled Stop hook command", () => {
       expect(result.code).toBe(1);
       expect(mediaRequests).toBeGreaterThan(0);
       expect(fs.existsSync(`${rollout}.langfuse`)).toBe(false);
+      const receipts = fs.readdirSync(`${rollout}.langfuse-media`);
+      expect(receipts).toHaveLength(1);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(`${rollout}.langfuse-media`, receipts[0]), "utf8"))
+          .state,
+      ).toBe("failed");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

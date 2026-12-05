@@ -15,6 +15,7 @@ import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 
 import type { Config } from "./config.js";
+import { MediaReceiptLedger, type MediaReceipt } from "./media-receipts.js";
 
 const TRACE_ID_HEX_CHARS = 32;
 const SPAN_ID_HEX_CHARS = 16;
@@ -84,7 +85,10 @@ class SerialExporter implements SpanExporter {
   }
 }
 
-function trackMediaFailures(spanProcessor: LangfuseSpanProcessor): () => void {
+function trackMediaFailures(
+  spanProcessor: LangfuseSpanProcessor,
+  ledger?: MediaReceiptLedger,
+): () => void {
   type Upload = Parameters<typeof uploadMedia>[0];
   type MediaService = {
     apiClient: Upload["apiClient"];
@@ -96,10 +100,28 @@ function trackMediaFailures(spanProcessor: LangfuseSpanProcessor): () => void {
   const service = (spanProcessor as unknown as { mediaService: MediaService }).mediaService;
   const failures: unknown[] = [];
   service.handleUpload = async (args) => {
+    let mediaId = `unknown:${args.traceId}:${args.observationId ?? ""}:${args.field}`;
+    let sha256: string | null = null;
+    const receipt = (state: MediaReceipt["state"], error?: unknown): MediaReceipt => ({
+      mediaId,
+      sha256,
+      traceId: args.traceId,
+      observationId: args.observationId,
+      field: args.field,
+      state,
+      updatedAt: new Date().toISOString(),
+      ...(error === undefined
+        ? {}
+        : { error: error instanceof Error ? error.message : String(error) }),
+    });
     try {
+      mediaId = (await args.media.getId()) ?? mediaId;
+      sha256 = (await args.media.getSha256Hash()) ?? null;
       await uploadMedia({ ...args, apiClient: service.apiClient, logger: service.logger });
+      await ledger?.record(receipt("uploaded"));
     } catch (error) {
       failures.push(error);
+      await ledger?.record(receipt("failed", error));
       throw error;
     }
   };
@@ -130,7 +152,7 @@ function buildResource() {
  * between turns keeps a backlog of pending turns from piling up in memory.
  * `shutdown()` below calls `forceFlush()` before the process exits.
  */
-export function setupInstrumentation(config: Config): Instrumentation {
+export function setupInstrumentation(config: Config, rolloutFile?: string): Instrumentation {
   const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");
   const exporter = new SerialExporter(
     new OTLPTraceExporter({
@@ -149,7 +171,10 @@ export function setupInstrumentation(config: Config): Instrumentation {
     flushAt: 64,
     shouldExportSpan: () => true,
   });
-  const checkMedia = trackMediaFailures(spanProcessor);
+  const checkMedia = trackMediaFailures(
+    spanProcessor,
+    rolloutFile ? new MediaReceiptLedger(rolloutFile) : undefined,
+  );
 
   const provider = new NodeTracerProvider({
     resource: buildResource(),
