@@ -50,16 +50,32 @@ def observations(config, ca_file, session_id):
     endpoint = config["base_url"].rstrip("/") + "/api/public/v2/observations"
     rows = []
     cursor = None
-    for _ in range(5):
+    seen = set()
+    deadline = time.monotonic() + 45
+    for _ in range(100):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Langfuse readback exceeded 45 seconds")
         if cursor:
             params["cursor"] = cursor
         url = endpoint + "?" + urlencode(params)
         result = subprocess.run(
-            ["/usr/bin/curl", "-sS", "--fail", "--max-time", "6", "--cacert", ca_file, "--config", "-", url],
+            [
+                "/usr/bin/curl",
+                "-sS",
+                "--fail",
+                "--max-time",
+                str(min(6, remaining)),
+                "--cacert",
+                ca_file,
+                "--config",
+                "-",
+                url,
+            ],
             input=curl_config,
             text=True,
             capture_output=True,
-            timeout=8,
+            timeout=min(8, remaining + 2),
             check=False,
         )
         if result.returncode:
@@ -69,6 +85,11 @@ def observations(config, ca_file, session_id):
         cursor = page.get("meta", {}).get("cursor")
         if not cursor:
             break
+        if cursor in seen:
+            raise RuntimeError("Langfuse readback repeated a pagination cursor")
+        seen.add(cursor)
+    else:
+        raise RuntimeError("Langfuse readback exceeded 100 pages")
     return rows
 
 
