@@ -5,6 +5,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -25,6 +26,11 @@ function readHookCommand(): string {
     hooks: { Stop: Array<{ hooks: Array<{ command: string }> }> };
   };
   return config.hooks.Stop[0].hooks[0].command;
+}
+
+function decodedBody(req: http.IncomingMessage, chunks: Buffer[]): Buffer {
+  const body = Buffer.concat(chunks);
+  return req.headers["content-encoding"] === "gzip" ? gunzipSync(body) : body;
 }
 
 function runShellCommand(
@@ -290,11 +296,13 @@ describe("bundled Stop hook command", () => {
     );
 
     const received: string[] = [];
+    const encodings: Array<string | undefined> = [];
     const server = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk as Buffer));
       req.on("end", () => {
-        received.push(Buffer.concat(chunks).toString("utf-8"));
+        encodings.push(req.headers["content-encoding"]);
+        received.push(decodedBody(req, chunks).toString("utf-8"));
         res.writeHead(200, { "content-type": "application/json" });
         res.end("{}");
       });
@@ -325,6 +333,7 @@ describe("bundled Stop hook command", () => {
 
       expect(code).toBe(0);
       expect(received.join("")).toContain("turn-final");
+      expect(encodings).toContain("gzip");
       expect(fs.readFileSync(`${rollout}.langfuse`, "utf-8").trim()).toBe("turn-final");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -364,7 +373,7 @@ describe("bundled Stop hook command", () => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk as Buffer));
       req.on("end", () => {
-        received.push(Buffer.concat(chunks).toString("utf-8"));
+        received.push(decodedBody(req, chunks).toString("utf-8"));
         // Accept the first turn's upload, then reject with a non-retryable status.
         res.writeHead(received.length === 1 ? 200 : 400, { "content-type": "application/json" });
         res.end("{}");
@@ -433,7 +442,7 @@ describe("bundled Stop hook command", () => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk as Buffer));
       req.on("end", () => {
-        runs[runs.length - 1].push(Buffer.concat(chunks));
+        runs[runs.length - 1].push(decodedBody(req, chunks));
         res.writeHead(200, { "content-type": "application/json" });
         res.end("{}");
       });

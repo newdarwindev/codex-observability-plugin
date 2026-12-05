@@ -34844,6 +34844,7 @@ var require_src = /* @__PURE__ */ __commonJSMin(((exports) => {
 
 //#endregion
 //#region src/media-receipts.ts
+init_esm();
 var import_src = require_src$6();
 var import_src$1 = require_src();
 /** One durable receipt per attachment, independent of the turn checkpoint. */
@@ -35025,7 +35026,8 @@ function setupInstrumentation(config, rolloutFile) {
 			Authorization: `Basic ${auth}`,
 			"x-langfuse-ingestion-version": "4"
 		},
-		timeoutMillis: 15e3
+		timeoutMillis: 15e3,
+		compression: CompressionAlgorithm.GZIP
 	}));
 	const spanProcessor = new LangfuseSpanProcessor({
 		publicKey: config.public_key,

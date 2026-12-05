@@ -5,6 +5,7 @@ import { uploadMedia } from "@langfuse/core";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { setLangfuseTracerProvider } from "@langfuse/tracing";
+import { CompressionAlgorithm } from "@opentelemetry/otlp-exporter-base";
 import {
   defaultResource,
   detectResources,
@@ -159,6 +160,7 @@ export function setupInstrumentation(config: Config, rolloutFile?: string): Inst
       url: `${config.base_url.replace(/\/$/, "")}/api/public/otel/v1/traces`,
       headers: { Authorization: `Basic ${auth}`, "x-langfuse-ingestion-version": "4" },
       timeoutMillis: 15_000,
+      compression: CompressionAlgorithm.GZIP,
     }),
   );
   const spanProcessor = new LangfuseSpanProcessor({
