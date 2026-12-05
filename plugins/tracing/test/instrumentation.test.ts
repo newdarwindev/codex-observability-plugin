@@ -14,9 +14,15 @@ import { convertRollout } from "../src/trace.js";
 // Capture the spans the plugin's own span processor receives, so the assertion
 // needs no network and no Langfuse credentials.
 const captured: ReadableSpan[] = [];
+const fakeMediaService = vi.hoisted(() => ({
+  apiClient: {},
+  logger: undefined,
+  handleUpload: async (_args: unknown) => {},
+}));
 
 vi.mock("@langfuse/otel", () => ({
   LangfuseSpanProcessor: class implements SpanProcessor {
+    mediaService = fakeMediaService;
     onStart(): void {}
     onEnd(span: ReadableSpan): void {
       captured.push(span);
@@ -95,6 +101,21 @@ async function resourceAttrsOfExportedSpan(): Promise<Record<string, unknown>> {
 }
 
 describe("setupInstrumentation", () => {
+  it("rejects a flush after an attachment upload fails", async () => {
+    const instrumentation = setupInstrumentation(baseConfig);
+    await expect(
+      fakeMediaService.handleUpload({
+        media: { contentLength: 0, getSha256Hash: async () => "" },
+        traceId: "trace",
+        observationId: "span",
+        field: "input",
+      }),
+    ).rejects.toThrow();
+    await expect(instrumentation.flush()).rejects.toThrow("1 media upload(s) failed");
+    await expect(instrumentation.flush()).resolves.toBeUndefined();
+    await instrumentation.shutdown();
+  });
+
   it("exports spans when the global registry already holds another provider", async () => {
     const instrumentation = setupInstrumentation(baseConfig);
     const dir = stageFixtures();

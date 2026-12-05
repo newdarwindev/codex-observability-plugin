@@ -68,6 +68,65 @@ afterEach(() => {
 });
 
 describe("bundled Stop hook command", () => {
+  it("leaves a turn retryable when its attachment upload fails", async () => {
+    const codexHome = makeTempDir("lf-codex-media-");
+    const sessionsDir = path.join(codexHome, "sessions", "2026", "06", "03");
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const rollout = path.join(sessionsDir, "rollout.jsonl");
+    const image =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=";
+    const line = (type: string, payload: Record<string, unknown>) =>
+      JSON.stringify({ timestamp: "2026-06-03T12:00:00.000Z", type, payload });
+    fs.writeFileSync(
+      rollout,
+      [
+        line("session_meta", { id: "sess-media-failure" }),
+        line("event_msg", { type: "task_started", turn_id: "turn-media-failure" }),
+        line("response_item", {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: image }],
+        }),
+        line("event_msg", { type: "task_complete", turn_id: "turn-media-failure" }),
+      ].join("\n") + "\n",
+    );
+    let mediaRequests = 0;
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (req.url?.startsWith("/api/public/media")) mediaRequests++;
+        res.writeHead(req.url?.startsWith("/api/public/media") ? 400 : 200, {
+          "content-type": "application/json",
+        });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      const result = await runShellCommand(readHookCommand(), {
+        cwd: codexHome,
+        env: {
+          ...process.env,
+          PLUGIN_ROOT: pluginRootDir,
+          HOME: codexHome,
+          CODEX_HOME: codexHome,
+          TRACE_TO_LANGFUSE: "true",
+          LANGFUSE_CODEX_FAIL_ON_ERROR: "true",
+          LANGFUSE_PUBLIC_KEY: "pk-lf-test",
+          LANGFUSE_SECRET_KEY: "sk-lf-test",
+          LANGFUSE_BASE_URL: `http://127.0.0.1:${port}`,
+        },
+        input: JSON.stringify({ transcript_path: rollout, turn_id: "turn-media-failure" }),
+      });
+      expect(result.code).toBe(1);
+      expect(mediaRequests).toBeGreaterThan(0);
+      expect(fs.existsSync(`${rollout}.langfuse`)).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("retries a queued turn after the hook exits", async () => {
     const codexHome = makeTempDir("lf-codex-home-");
     const sessionsDir = path.join(codexHome, "sessions", "2026", "06", "03");

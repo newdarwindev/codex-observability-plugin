@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { LangfuseSpanProcessor } from "@langfuse/otel";
+import { uploadMedia } from "@langfuse/core";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { setLangfuseTracerProvider } from "@langfuse/tracing";
@@ -83,6 +84,32 @@ class SerialExporter implements SpanExporter {
   }
 }
 
+function trackMediaFailures(spanProcessor: LangfuseSpanProcessor): () => void {
+  type Upload = Parameters<typeof uploadMedia>[0];
+  type MediaService = {
+    apiClient: Upload["apiClient"];
+    logger: Upload["logger"];
+    handleUpload: (
+      args: Pick<Upload, "media" | "traceId" | "observationId" | "field">,
+    ) => Promise<void>;
+  };
+  const service = (spanProcessor as unknown as { mediaService: MediaService }).mediaService;
+  const failures: unknown[] = [];
+  service.handleUpload = async (args) => {
+    try {
+      await uploadMedia({ ...args, apiClient: service.apiClient, logger: service.logger });
+    } catch (error) {
+      failures.push(error);
+      throw error;
+    }
+  };
+  return () => {
+    const failed = failures.splice(0);
+    if (failed.length)
+      throw new Error(`${failed.length} media upload(s) failed`, { cause: failed[0] });
+  };
+}
+
 function buildResource() {
   return defaultResource()
     .merge(resourceFromAttributes({ "service.name": DEFAULT_SERVICE_NAME }))
@@ -122,6 +149,7 @@ export function setupInstrumentation(config: Config): Instrumentation {
     flushAt: 64,
     shouldExportSpan: () => true,
   });
+  const checkMedia = trackMediaFailures(spanProcessor);
 
   const provider = new NodeTracerProvider({
     resource: buildResource(),
@@ -137,9 +165,13 @@ export function setupInstrumentation(config: Config): Instrumentation {
   setLangfuseTracerProvider(provider);
 
   return {
-    flush: () => spanProcessor.forceFlush(),
+    flush: async () => {
+      await spanProcessor.forceFlush();
+      checkMedia();
+    },
     shutdown: async () => {
       await spanProcessor.forceFlush();
+      checkMedia();
       await provider.shutdown();
       setLangfuseTracerProvider(null);
     },

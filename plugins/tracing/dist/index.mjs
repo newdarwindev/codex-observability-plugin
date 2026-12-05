@@ -34897,6 +34897,26 @@ var SerialExporter = class {
 		await this.delegate.shutdown();
 	}
 };
+function trackMediaFailures(spanProcessor) {
+	const service = spanProcessor.mediaService;
+	const failures = [];
+	service.handleUpload = async (args) => {
+		try {
+			await uploadMedia({
+				...args,
+				apiClient: service.apiClient,
+				logger: service.logger
+			});
+		} catch (error) {
+			failures.push(error);
+			throw error;
+		}
+	};
+	return () => {
+		const failed = failures.splice(0);
+		if (failed.length) throw new Error(`${failed.length} media upload(s) failed`, { cause: failed[0] });
+	};
+}
 function buildResource() {
 	return (0, import_src.defaultResource)().merge((0, import_src.resourceFromAttributes)({ "service.name": DEFAULT_SERVICE_NAME })).merge((0, import_src.detectResources)({ detectors: [import_src.envDetector] }));
 }
@@ -34934,6 +34954,7 @@ function setupInstrumentation(config) {
 		flushAt: 64,
 		shouldExportSpan: () => true
 	});
+	const checkMedia = trackMediaFailures(spanProcessor);
 	const provider = new import_src$1.NodeTracerProvider({
 		resource: buildResource(),
 		spanProcessors: [spanProcessor],
@@ -34945,9 +34966,13 @@ function setupInstrumentation(config) {
 	provider.register();
 	setLangfuseTracerProvider(provider);
 	return {
-		flush: () => spanProcessor.forceFlush(),
+		flush: async () => {
+			await spanProcessor.forceFlush();
+			checkMedia();
+		},
 		shutdown: async () => {
 			await spanProcessor.forceFlush();
+			checkMedia();
 			await provider.shutdown();
 			setLangfuseTracerProvider(null);
 		}
