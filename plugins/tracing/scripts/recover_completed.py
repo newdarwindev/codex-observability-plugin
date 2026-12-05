@@ -41,7 +41,7 @@ def main() -> int:
     )
     for path in paths:
         age = now - path.stat().st_mtime
-        if not 120 <= age <= 2 * 86400:
+        if not 120 <= age <= 30 * 86400:
             continue
         complete = completed_turns(path)
         if not complete:

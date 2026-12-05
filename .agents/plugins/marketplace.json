@@ -10,7 +10,7 @@
         "source": "git-subdir",
         "url": "https://github.com/newdarwindev/codex-observability-plugin.git",
         "path": "./plugins/tracing",
-        "ref": "reliable-0.4.6"
+        "ref": "reliable-0.4.7"
       },
       "policy": {
         "installation": "AVAILABLE",
