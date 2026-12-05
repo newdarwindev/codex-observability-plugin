@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+from turn_ownership import ancestor_turn_ids, session_index
+
 
 def export_timeout(size_bytes: int) -> int:
     """Allow large transcripts to finish while bounding a stuck replay."""
@@ -45,11 +47,15 @@ def main() -> int:
         key=lambda item: item.stat().st_mtime,
         reverse=True,
     )
+    index = session_index(sessions)
+    started_cache = {}
     for path in paths:
         age = now - path.stat().st_mtime
         if not 120 <= age <= 30 * 86400:
             continue
-        complete = completed_turns(path)
+        complete = completed_turns(path) - ancestor_turn_ids(
+            path.stem[-36:], index, started_cache
+        )
         if not complete:
             continue
         sidecar = Path(f"{path}.langfuse")

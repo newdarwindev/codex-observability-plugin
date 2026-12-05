@@ -13,6 +13,8 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
+from turn_ownership import ancestor_turn_ids, session_index
+
 
 def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
@@ -30,7 +32,10 @@ def completed_turns(path):
             except json.JSONDecodeError:
                 continue
             payload = event.get("payload", {})
-            if event.get("type") != "event_msg" or payload.get("type") != "task_complete":
+            if (
+                event.get("type") != "event_msg"
+                or payload.get("type") != "task_complete"
+            ):
                 continue
             turn_id = payload.get("turn_id")
             if turn_id:
@@ -40,9 +45,20 @@ def completed_turns(path):
 
 def observations(config, ca_file, session_id):
     query = json.dumps(
-        [{"type": "string", "column": "sessionId", "operator": "=", "value": session_id}]
+        [
+            {
+                "type": "string",
+                "column": "sessionId",
+                "operator": "=",
+                "value": session_id,
+            }
+        ]
     )
-    params = {"limit": 100, "fields": "core,basic,time,metadata,trace_context", "filter": query}
+    params = {
+        "limit": 1000,
+        "fields": "core,basic,time,metadata,trace_context",
+        "filter": query,
+    }
     authorization = base64.b64encode(
         f"{config['public_key']}:{config['secret_key']}".encode()
     ).decode()
@@ -79,7 +95,9 @@ def observations(config, ca_file, session_id):
             check=False,
         )
         if result.returncode:
-            raise RuntimeError(f"Langfuse readback failed with curl exit {result.returncode}")
+            raise RuntimeError(
+                f"Langfuse readback failed with curl exit {result.returncode}"
+            )
         page = json.loads(result.stdout)
         rows.extend(page.get("data", []))
         cursor = page.get("meta", {}).get("cursor")
@@ -113,6 +131,8 @@ def main():
     recent = []
     pending_turns = 0
     last_checkpoint_at = None
+    index = session_index(sessions)
+    started_cache = {}
     for rollout in sessions.glob("*/*/*/*.jsonl"):
         age = now - rollout.stat().st_mtime
         if age > 30 * 86400:
@@ -121,7 +141,10 @@ def main():
         uploaded = set(sidecar.read_text().splitlines()) if sidecar.exists() else set()
         if sidecar.exists():
             last_checkpoint_at = max(last_checkpoint_at or 0, sidecar.stat().st_mtime)
+        inherited = ancestor_turn_ids(rollout.stem[-36:], index, started_cache)
         for session_id, turn_id, completed_at in completed_turns(rollout):
+            if turn_id in inherited:
+                continue
             turn_age = max(0, now - completed_at)
             if turn_id not in uploaded:
                 pending_turns += 1
@@ -131,7 +154,9 @@ def main():
         recovery_status = Path(f"{rollout}.langfuse-recovery-status")
         if recovery_status.exists():
             try:
-                failed_attempts += int(json.loads(recovery_status.read_text()).get("attempts", 1))
+                failed_attempts += int(
+                    json.loads(recovery_status.read_text()).get("attempts", 1)
+                )
             except (OSError, ValueError, TypeError):
                 failed_attempts += 1
 
@@ -205,15 +230,19 @@ def main():
         "backendVisibilityP95Seconds": round(p95, 3) if p95 is not None else None,
         "backendVisibilitySamples": len(delays),
         "oldestUnverifiedAgeSeconds": round(oldest_unverified, 3),
-        "lastCheckpointAt": datetime.fromtimestamp(last_checkpoint_at, timezone.utc).isoformat()
-        if last_checkpoint_at
-        else None,
+        "lastCheckpointAt": (
+            datetime.fromtimestamp(last_checkpoint_at, timezone.utc).isoformat()
+            if last_checkpoint_at
+            else None
+        ),
         "lastVerifiedReceipt": last_verified,
         "backendError": backend_error,
         "alerts": alerts,
     }
     destination = home / ".codex/langfuse-monitor.json"
-    with tempfile.NamedTemporaryFile("w", dir=destination.parent, delete=False) as temporary:
+    with tempfile.NamedTemporaryFile(
+        "w", dir=destination.parent, delete=False
+    ) as temporary:
         os.chmod(temporary.name, 0o600)
         json.dump(metrics, temporary, indent=2)
         temporary.write("\n")
