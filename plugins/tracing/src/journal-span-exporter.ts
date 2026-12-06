@@ -4,6 +4,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { gzipSync } from "node:zlib";
 import type { AttemptJournal } from "./attempt-journal.js";
+import { RootHostEvidenceError } from "./langfuse-observation-reader.js";
 import { bindOtlpJson, submitBoundOtlpJson } from "./otlp-json-attempt.js";
 
 type Serializer<T> = { serializeRequest(spans: T[]): Uint8Array | undefined };
@@ -14,12 +15,14 @@ export type ReadbackBinding = Readonly<{
   batchId: string;
   identities: readonly string[];
   startMillisById: Readonly<Record<string, number>>;
+  nativeRoots?: readonly string[];
 }>;
 type ReadbackEvidence = Readonly<{
   project: string;
   batchId: string;
   identities: readonly string[];
   source: "independent-storage";
+  hostConfirmedRoots?: readonly string[];
 }>;
 export type IndependentReadback = (binding: ReadbackBinding) => Promise<ReadbackEvidence>;
 export type SeparateTraceRoute = Readonly<{
@@ -159,6 +162,8 @@ export class JournalSpanExporter<T> {
   private closed = false;
   private unverified = false;
   private verifiedBatches = 0;
+  private verifiedRoots = new Set<string>();
+  private hostFailure?: RootHostEvidenceError;
   private readonly sender: ReturnType<typeof makeSender>;
   private readonly verifyTraceAuthority?: () => Promise<void>;
   private authorized = false;
@@ -173,6 +178,7 @@ export class JournalSpanExporter<T> {
     // Only the mandatory per-turn checkpoint may consume this progress-only
     // callback. Failing early would change the final root span on recovery.
     private readonly requireTurnCheckpoint = false,
+    private readonly requireRootHost = false,
   ) {
     if (!project || (receiver.traceRoute && !receiver.verifyTraceAuthority)) {
       throw new Error("missing OTLP project binding");
@@ -218,9 +224,15 @@ export class JournalSpanExporter<T> {
               try {
                 const status = await this.journal.read(bound.key, bound.binding);
                 if (status === "submission-uncertain" || status === "accepted-incomplete") {
-                  verified = await this.verifyStored(batchId, identities, bound.startMillisById);
+                  verified = await this.verifyStored(
+                    batchId,
+                    identities,
+                    bound.startMillisById,
+                    bound.nativeRoots,
+                  );
                 }
-              } catch {
+              } catch (error) {
+                if (error instanceof RootHostEvidenceError) this.hostFailure = error;
                 // No exact evidence; preserve the hold without another send.
               }
             }
@@ -237,9 +249,15 @@ export class JournalSpanExporter<T> {
         );
         this.observe(outcome);
         if (outcome.kind === "acknowledged" || outcome.kind === "unknown") {
-          verified = await this.verifyStored(batchId, identities, bound.startMillisById);
+          verified = await this.verifyStored(
+            batchId,
+            identities,
+            bound.startMillisById,
+            bound.nativeRoots,
+          );
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof RootHostEvidenceError) this.hostFailure = error;
         this.observe({ kind: "unknown" });
       } finally {
         this.unverified ||= !verified;
@@ -258,6 +276,7 @@ export class JournalSpanExporter<T> {
     batchId: string,
     identities: readonly string[],
     startMillisById: Readonly<Record<string, number>>,
+    nativeRoots: readonly string[],
   ): Promise<boolean> {
     if (!this.readback) return false;
     // The injected function must be an independently authorized storage
@@ -267,7 +286,13 @@ export class JournalSpanExporter<T> {
     try {
       const evidence = await Promise.race([
         this.readback(
-          Object.freeze({ project: this.project, batchId, identities, startMillisById }),
+          Object.freeze({
+            project: this.project,
+            batchId,
+            identities,
+            startMillisById,
+            nativeRoots,
+          }),
         ),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("OTLP readback timed out")), 4_000);
@@ -281,7 +306,16 @@ export class JournalSpanExporter<T> {
       )
         return false;
       const actual = new Set(evidence.identities);
-      return identities.every((expected) => actual.has(expected));
+      if (!identities.every((expected) => actual.has(expected))) return false;
+      if (this.requireRootHost) {
+        const confirmed = new Set(evidence.hostConfirmedRoots ?? []);
+        if (confirmed.size !== nativeRoots.length || nativeRoots.some((id) => !confirmed.has(id))) {
+          this.hostFailure = new RootHostEvidenceError("host-evidence-ambiguous");
+          return false;
+        }
+        for (const id of confirmed) this.verifiedRoots.add(id);
+      }
+      return true;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -289,9 +323,13 @@ export class JournalSpanExporter<T> {
 
   async verifiedTurnCheckpoint(): Promise<void> {
     await this.pending;
+    if (this.hostFailure) throw this.hostFailure;
     if (this.unverified || !this.verifiedBatches)
       throw new Error("OTLP turn storage is not independently verified");
+    if (this.requireRootHost && this.verifiedRoots.size !== 1)
+      throw new RootHostEvidenceError("host-evidence-ambiguous");
     this.verifiedBatches = 0;
+    this.verifiedRoots.clear();
   }
 
   forceFlush(): Promise<void> {

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { setDefaultResultOrder } from "node:dns";
 import { setupInstrumentation, type VerifiedExportOptions } from "./instrumentation.js";
+import { RootHostEvidenceError } from "./langfuse-observation-reader.js";
 import { readExternalParentSpanContext } from "./parent-context.js";
 import { markTurnUploaded } from "./sidecar.js";
 import { convertRollout } from "./trace.js";
@@ -145,9 +146,16 @@ async function runWorker(job: string, approved?: VerifiedExportOptions): Promise
         if (approved) {
           // Hold the existing exact job for explicit independently bound
           // readback. Do not initiate another ingest attempt in this process.
-          await fs.writeFile(`${job}.status`, JSON.stringify({ state: "verification-held" }), {
-            mode: 0o600,
-          });
+          await fs.writeFile(
+            `${job}.status`,
+            JSON.stringify({
+              state: "verification-held",
+              ...(error instanceof RootHostEvidenceError ? { reason: error.code } : {}),
+            }),
+            {
+              mode: 0o600,
+            },
+          );
           return;
         }
         const previous = await fs

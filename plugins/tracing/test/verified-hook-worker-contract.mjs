@@ -128,6 +128,9 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   await fs.writeFile(file, bundle.slice(0, pos) + "\nexport { runHook };\n");
   const stored = new Set();
   const observed = new Set();
+  const parents = new Map();
+  let storedHost = "synthetic-strix";
+  let hostPredicates = 0;
   let submissions = 0;
   let baseTraces = 0,
     mediaRequests = 0;
@@ -143,7 +146,11 @@ test("explicit Stop and Worker share held batches; independent storage alone per
     const sent = JSON.parse(gunzipSync(body).toString("utf8"))
       .resourceSpans.flatMap((y) => y.scopeSpans)
       .flatMap((y) => y.spans)
-      .map((y) => y.traceId + ":" + y.spanId);
+      .map((y) => {
+        const id = y.traceId + ":" + y.spanId;
+        parents.set(id, y.parentSpanId ?? null);
+        return id;
+      });
     for (const id of sent) observed.add(id);
     for (const id of sent.slice(0, -1)) stored.add(id);
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -164,11 +171,25 @@ test("explicit Stop and Worker share held batches; independent storage alone per
         assert.equal(route.pathname, "/api/public/v2/observations");
         assert.equal(route.searchParams.get("fields"), "core");
         const traceId = route.searchParams.get("traceId");
-        const [{ value: id }] = JSON.parse(route.searchParams.get("filter"));
+        const [{ value: id }, host] = JSON.parse(route.searchParams.get("filter"));
+        const key = traceId + ":" + id;
+        if (host) {
+          hostPredicates++;
+          assert.equal(parents.get(key), null);
+          assert.equal(host.key, "codex.host");
+        }
         sample = {
-          data: stored.has(traceId + ":" + id)
-            ? [{ id, traceId, projectId: "synthetic-scope" }]
-            : [],
+          data:
+            stored.has(key) && (!host || host.value === storedHost)
+              ? [
+                  {
+                    id,
+                    traceId,
+                    projectId: "synthetic-scope",
+                    parentObservationId: parents.get(key),
+                  },
+                ]
+              : [],
           meta: { cursor: null },
         };
       }
@@ -232,7 +253,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
       try {
         await runHook(${
           approved
-            ? `{project:"synthetic-scope",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}, traceRoute:${JSON.stringify(route)}}`
+            ? `{project:"synthetic-scope",expectedRootHost:"synthetic-strix",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}, traceRoute:${JSON.stringify(route)}}`
             : ""
         });
       } catch { process.exitCode=31; }
@@ -297,6 +318,13 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   await assert.rejects(fs.readFile(rollout + ".langfuse"), { code: "ENOENT" });
   assert.equal(submissions, posts);
   wrongScope = false;
+  storedHost = "wrong-synthetic-host";
+  const wrongHost = await invoke(true);
+  assert.equal(wrongHost.code, 0, wrongHost.err);
+  assert.equal(JSON.parse(await fs.readFile(job + ".status", "utf8")).reason, "host-not-confirmed");
+  await assert.rejects(fs.readFile(rollout + ".langfuse"), { code: "ENOENT" });
+  assert.equal(submissions, posts);
+  storedHost = "synthetic-strix";
   const resolved = await invoke(true);
   assert.equal(resolved.code, 0, resolved.err);
   assert.equal(
@@ -310,6 +338,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
 
   assert.equal(baseTraces, 0);
   assert.equal(mediaOnTrace, 0);
+  assert.ok(hostPredicates >= 2);
   const mediaRollout = join(logs, "media-only.jsonl");
   const media = ev("response_item", {
     type: "message",

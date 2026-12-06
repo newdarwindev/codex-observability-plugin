@@ -15,12 +15,25 @@ type Authority = Readonly<{
   publicKey: string;
   secretKey: string;
   project: string;
+  expectedRootHost?: string;
   trust: MonitorTrust;
 }>;
 
 const BUDGET_MS = 3500;
 const MAX_OBSERVATIONS = 64;
 const MAX_PARALLEL = 4;
+export class RootHostEvidenceError extends Error {
+  constructor(
+    readonly code: "host-predicate-unsupported" | "host-evidence-ambiguous" | "host-not-confirmed",
+  ) {
+    super(code);
+  }
+}
+class ReadbackHttpError extends Error {
+  constructor(readonly httpStatus: number) {
+    super("Bounded Langfuse readback unavailable");
+  }
+}
 
 function record(data: unknown): Record<string, unknown> {
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid readback");
@@ -53,6 +66,9 @@ export function createLangfuseObservationReader(
   authority: Authority,
 ): IndependentReadback & { verifyAuthority: () => Promise<void> } {
   const url = verifiedOrigin(authority);
+  const expectedHost = authority.expectedRootHost;
+  if (expectedHost !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(expectedHost))
+    throw new Error("invalid approved root host");
   const auth =
     "Basic " + Buffer.from(authority.publicKey + ":" + authority.secretKey).toString("base64");
   const get = (
@@ -82,7 +98,7 @@ export function createLangfuseObservationReader(
             ![undefined, "identity"].includes(res.headers["content-encoding"])
           ) {
             res.destroy();
-            failed();
+            reject(new ReadbackHttpError(res.statusCode ?? 0));
             return;
           }
           let size = 0;
@@ -132,6 +148,14 @@ export function createLangfuseObservationReader(
     ) {
       throw new Error("Invalid readback binding");
     }
+    const nativeRoots = new Set(binding.nativeRoots ?? []);
+    if (
+      expectedHost &&
+      (nativeRoots.size !== (binding.nativeRoots ?? []).length ||
+        [...nativeRoots].some((id) => !binding.identities.includes(id)))
+    )
+      throw new RootHostEvidenceError("host-evidence-ambiguous");
+    const confirmedRoots: string[] = [];
     // Validate the entire request before performing even the project GET.
     const jobs = binding.identities.map((identity) => {
       const id = /^([0-9a-f]{32}):([0-9a-f]{16})$/.exec(identity);
@@ -168,36 +192,81 @@ export function createLangfuseObservationReader(
         Array.from({ length: Math.min(jobs.length, MAX_PARALLEL) }, async () => {
           while (next < jobs.length && !controller.signal.aborted) {
             const item = jobs[next++];
-            const response = await get(
-              "/api/public/v2/observations?" + item.search,
-              4096,
-              controller.signal,
-            );
-            const rows = response.data;
-            const metadata = record(response.meta);
-            if (
-              !Array.isArray(rows) ||
-              rows.length > 1 ||
-              (metadata.cursor !== undefined && metadata.cursor !== null)
-            ) {
-              throw new Error("Unbounded readback response");
-            }
-            if (!rows.length) continue; // not yet observed; not a delivery receipt
-            const row = record(rows[0]);
-            if (
-              row.traceId !== item.trace ||
-              row.id !== item.span ||
-              (Object.hasOwn(row, "projectId") && row.projectId !== authority.project) ||
-              ["input", "output", "metadata", "prompt", "completion"].some((k) =>
-                Object.hasOwn(row, k),
-              ) ||
-              (Object.hasOwn(row, "startTime") &&
-                (typeof row.startTime !== "string" ||
-                  !Number.isFinite(Date.parse(row.startTime)) ||
-                  Date.parse(row.startTime) < Date.parse(item.from) ||
-                  Date.parse(row.startTime) >= Date.parse(item.to)))
-            ) {
-              throw new Error("Readback observation scope does not match");
+            const filter = [{ type: "string", column: "id", operator: "=", value: item.span }];
+            const root = expectedHost !== undefined && nativeRoots.has(item.identity);
+            const lookup = async (host?: string) => {
+              const search = new URLSearchParams(item.search);
+              if (host !== undefined)
+                search.set(
+                  "filter",
+                  JSON.stringify([
+                    ...filter,
+                    {
+                      type: "stringObject",
+                      column: "metadata",
+                      key: "codex.host",
+                      operator: "=",
+                      value: host,
+                    },
+                  ]),
+                );
+              try {
+                const response = await get(
+                  "/api/public/v2/observations?" + search,
+                  4096,
+                  controller.signal,
+                );
+                const rows = response.data;
+                const metadata = record(response.meta);
+                if (
+                  !Array.isArray(rows) ||
+                  rows.length > 1 ||
+                  (metadata.cursor !== undefined && metadata.cursor !== null)
+                )
+                  throw new Error("Unbounded readback response");
+                if (!rows.length) return false;
+                const row = record(rows[0]);
+                if (
+                  row.traceId !== item.trace ||
+                  row.id !== item.span ||
+                  (Object.hasOwn(row, "projectId") && row.projectId !== authority.project) ||
+                  (root &&
+                    (!Object.hasOwn(row, "parentObservationId") ||
+                      ![null, ""].includes(row.parentObservationId as null | string))) ||
+                  ["input", "output", "metadata", "prompt", "completion"].some((k) =>
+                    Object.hasOwn(row, k),
+                  ) ||
+                  (Object.hasOwn(row, "startTime") &&
+                    (typeof row.startTime !== "string" ||
+                      !Number.isFinite(Date.parse(row.startTime)) ||
+                      Date.parse(row.startTime) < Date.parse(item.from) ||
+                      Date.parse(row.startTime) >= Date.parse(item.to)))
+                ) {
+                  throw new Error("Readback observation scope does not match");
+                }
+                return true;
+              } catch (error) {
+                if (
+                  root &&
+                  host !== undefined &&
+                  error instanceof ReadbackHttpError &&
+                  [400, 422].includes(error.httpStatus)
+                )
+                  throw new RootHostEvidenceError("host-predicate-unsupported");
+                if (root) throw new RootHostEvidenceError("host-evidence-ambiguous");
+                throw error;
+              }
+            };
+            if (!(await lookup())) continue; // not yet observed; not a delivery receipt
+            if (root) {
+              // A reserved deterministic control string is intentionally not
+              // a hostname; a hit indicates ignored or invalid server filtering.
+              const impossible = "_codex_no_host_" + binding.batchId;
+              if (await lookup(impossible))
+                throw new RootHostEvidenceError("host-predicate-unsupported");
+              if (!(await lookup(expectedHost)))
+                throw new RootHostEvidenceError("host-not-confirmed");
+              confirmedRoots.push(item.identity);
             }
             stored.push(item.identity);
           }
@@ -209,6 +278,7 @@ export function createLangfuseObservationReader(
         project: binding.project,
         batchId: binding.batchId,
         identities: Object.freeze(stored.sort()),
+        ...(expectedHost ? { hostConfirmedRoots: Object.freeze(confirmedRoots.sort()) } : {}),
       };
     } finally {
       clearTimeout(timer);

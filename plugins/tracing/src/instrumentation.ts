@@ -33,6 +33,7 @@ export type VerifiedExportOptions = Readonly<{
   project: string;
   journalDirectory: string;
   traceRoute?: SeparateTraceRoute;
+  expectedRootHost?: string;
 }> &
   (
     | { readback: IndependentReadback; monitorTrust?: never }
@@ -188,10 +189,11 @@ export function setupInstrumentation(
         publicKey: config.public_key!,
         secretKey: config.secret_key!,
         project: approved.project,
+        expectedRootHost: approved.expectedRootHost,
         trust: approved.monitorTrust,
       })
     : undefined;
-  if (approved?.traceRoute && !monitorReader) {
+  if ((approved?.traceRoute || approved?.expectedRootHost !== undefined) && !monitorReader) {
     throw new Error("separate trace route requires the approved monitor authority");
   }
   const approvedReader = monitorReader ?? approved?.readback;
@@ -210,6 +212,7 @@ export function setupInstrumentation(
         () => {},
         approvedReader,
         true, // export progress is not the required per-turn storage checkpoint
+        approved.expectedRootHost !== undefined,
       )
     : undefined;
   const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");

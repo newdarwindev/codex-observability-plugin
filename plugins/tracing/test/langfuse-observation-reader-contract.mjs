@@ -50,7 +50,16 @@ test("exact same-project projected HTTPS and UTC; fail closed on out-of-scope, d
     identities: [identity],
     startMillisById: { [identity]: Date.parse(time) },
   };
-  const exact = { traceId: trace, id, projectId: project, startTime: time };
+  const exact = {
+    traceId: trace,
+    id,
+    projectId: project,
+    startTime: time,
+    parentObservationId: null,
+  };
+  const expectedRootHost = "synthetic-strix";
+  let hostMode = false;
+  const controls = [];
   let mode = "valid",
     observations = 0,
     projects = 0;
@@ -75,7 +84,23 @@ test("exact same-project projected HTTPS and UTC; fail closed on out-of-scope, d
     }
     observations++;
     assert.equal(u.pathname, "/api/public/v2/observations");
-    assert.deepEqual(Object.fromEntries(u.searchParams), {
+    const search = Object.fromEntries(u.searchParams);
+    const terms = JSON.parse(search.filter);
+    const hostFilter = terms[1];
+    if (hostMode) {
+      search.filter = JSON.stringify([terms[0]]);
+      if (hostFilter) {
+        assert.deepEqual(hostFilter, {
+          type: "stringObject",
+          column: "metadata",
+          key: "codex.host",
+          operator: "=",
+          value: hostFilter.value,
+        });
+        controls.push(hostFilter.value);
+      }
+    }
+    assert.deepEqual(search, {
       traceId: trace,
       fields: "core",
       limit: "2",
@@ -85,6 +110,26 @@ test("exact same-project projected HTTPS and UTC; fail closed on out-of-scope, d
     });
     let data = [exact],
       meta = { cursor: null };
+    if (hostMode) {
+      if (mode === "not-root") data = [{ ...exact, parentObservationId: "a".repeat(16) }];
+      if (hostFilter) {
+        if (mode === "host-400") {
+          res.writeHead(400);
+          res.end("{}");
+          return;
+        }
+        if (mode === "host-ambiguous") {
+          res.end(JSON.stringify({ data: [exact, exact], meta }));
+          return;
+        }
+        if (mode === "host-ignored") data = [exact];
+        else
+          data =
+            hostFilter.value === (mode === "host-wrong" ? "other-synthetic-host" : expectedRootHost)
+              ? [exact]
+              : [];
+      }
+    }
     switch (mode) {
       case "no-row":
         data = [];
@@ -170,4 +215,24 @@ test("exact same-project projected HTTPS and UTC; fail closed on out-of-scope, d
   ])
     await assert.rejects(reader(binding));
   assert.equal(observations, 12); // no follow-up request even on redirect/cursor
+  hostMode = true;
+  mode = "valid";
+  const readHost = createLangfuseObservationReader({ ...authority, expectedRootHost });
+  const native = { ...binding, nativeRoots: [identity] };
+  assert.deepEqual((await readHost(native)).hostConfirmedRoots, [identity]);
+  assert.deepEqual(controls, ["_codex_no_host_" + binding.batchId, expectedRootHost]);
+  for (const [m, code] of [
+    ["host-wrong", "host-not-confirmed"],
+    ["host-ignored", "host-predicate-unsupported"],
+    ["host-400", "host-predicate-unsupported"],
+    ["host-ambiguous", "host-evidence-ambiguous"],
+    ["not-root", "host-evidence-ambiguous"],
+  ]) {
+    mode = m;
+    await assert.rejects(readHost(native), { code });
+  }
+  mode = "valid";
+  const prior = controls.length;
+  assert.deepEqual((await readHost(binding)).hostConfirmedRoots, []);
+  assert.equal(controls.length, prior, "child-only batch must not query the host predicate");
 });

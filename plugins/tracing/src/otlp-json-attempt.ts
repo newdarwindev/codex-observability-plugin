@@ -81,6 +81,7 @@ export type BoundOtlpJson = Readonly<{
   binding: string;
   payload: string;
   spans: readonly string[];
+  nativeRoots: readonly string[];
   startMillisById: Readonly<Record<string, number>>;
 }>;
 
@@ -101,6 +102,7 @@ export function bindOtlpJson(
   // Project and attempt are opaque identifiers. Only digests are persisted by
   // the journal; the payload string itself must never be logged or persisted.
   const identities = new Set<string>();
+  const nativeRoots: string[] = [];
   const startMillisById: Record<string, number> = {};
   const root = object(JSON.parse(payload));
   if (!Array.isArray(root?.resourceSpans)) throw new Error("invalid OTLP trace body");
@@ -115,6 +117,7 @@ export function bindOtlpJson(
         const id = span.traceId + ":" + span.spanId;
         if (identities.has(id)) throw new Error("duplicate OTLP span identity");
         identities.add(id);
+        if (span.parentSpanId == null || span.parentSpanId === "") nativeRoots.push(id);
         const nanos: unknown = span.startTimeUnixNano;
         if (typeof nanos === "string" && /^[0-9]{18,20}$/.test(nanos)) {
           const ms = Number(BigInt(nanos) / 1_000_000n);
@@ -132,6 +135,7 @@ export function bindOtlpJson(
     binding,
     payload,
     spans,
+    nativeRoots: Object.freeze(nativeRoots.sort()),
     startMillisById: Object.freeze(startMillisById),
   });
 }

@@ -197,3 +197,30 @@ POSTs when split, and no media requests at the traces-only receiver. A real
 synthetic one-pixel media event goes to the unchanged base API and its failure
 does not mark the turn complete. It also verifies media/readback routing and
 unchanged default behavior without installing the candidate.
+
+## Optional root host proof
+
+The existing lab pins Langfuse 4.70.1. Its
+[v4.70.1 v2 route](https://raw.githubusercontent.com/langfuse/langfuse/v4.70.1/web/src/pages/api/public/v2/observations/index.ts)
+forwards advanced filters under the authenticated project, and its
+[versioned query schema](https://raw.githubusercontent.com/langfuse/langfuse/v4.70.1/web/src/features/public-api/types/observations.ts)
+accepts the events-table filter. The [public API contract](https://langfuse.com/docs/api-and-data-platform/features/public-api#observations-filters)
+defines metadata key equality using `stringObject`.
+
+A separately explicit `expectedRootHost` on the opt-in monitor path strengthens
+the turn checkpoint: all submitted IDs must still be independently stored,
+and exactly one physically root observation must also pass attribution. The
+root query first validates the exact ID, project, trace and physical root in
+the existing core-only projection. It then requires no match for an impossible
+hostname-filter control and an exact match for `metadata["codex.host"] =
+expectedRootHost` in the same window. Child spans are not queried for host.
+The reader never asks for or returns metadata or payload content.
+
+A predicate rejected by the API or apparently ignored by the control records
+`host-predicate-unsupported`; ambiguous rows or invalid physical root records
+`host-evidence-ambiguous`; an unconfirmed expected match records
+`host-not-confirmed`. None can complete a turn or permit replay. An
+externally-parented turn without a verified physical root holds when this
+gate is requested. No installed or running service enables this option;
+support of the exact production instance and live ingest remain separate
+from the pinned-source and fake-HTTPS proof.
