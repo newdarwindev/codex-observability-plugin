@@ -92,3 +92,31 @@ partial acknowledgement, a lost response, and full acceptance, and then
 verifies that each duplicate call is held without a second request. Run it
 only in an isolated loopback network namespace, with `OTLP_JSON_JS` bound to
 the compiled `otlp-json-attempt.js`; no service credentials are needed.
+
+## Opt-in SpanExporter candidate
+
+`JournalSpanExporter` implements the public callback seam and takes a pinned
+serializer, existing private journal, explicitly bound project/receiver, and
+typed outcome listener. Use the package-root `JsonTraceSerializer` from
+`@opentelemetry/otlp-transformer@0.222.0` (already the legacy exporter's locked
+dependency). This candidate does not alter the plugin's dependencies or import
+the adapter into either live entrypoint. The contract test exposes precisely
+that symbol and the legacy exporter from a hash-verified release fixture with
+CLI startup removed; use the exact 0.4.13 fixture referenced in the test,
+not the working installation or any real sessions.
+
+The synthetic receiver observes equality of the decompressed request bytes,
+and the same POST path, Basic authentication shape, OTLP JSON/gzip headers,
+ingestion version and SDK user-agent. The adapter uses one direct request,
+does not follow redirects or retry, keeps normal TLS verification, enforces a
+15-second end-to-end deadline, and bounds the response at 64 KiB. These are
+deliberately conservative constraints, not API compatibility evidence for a
+particular live collector. Opaque per-span claims also hold changed batching
+or order after a submission. A crash/conflict can hold spans never submitted,
+which requires reconciliation; this prototype chooses that over replay.
+
+Current Stop/Worker code must not swap this adapter in without a typed,
+independent, durable checkpointing path. The ordinary SDK callback is
+intentionally non-success even for full intake acknowledgement, while the
+typed listener exposes the precise acceptance result. This prevents an
+accidental success checkpoint if code still relies solely on SDK flush.
