@@ -16,6 +16,7 @@ import {
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 
+import type { SessionEligibility, SessionGate } from "./session-eligibility.js";
 import type { Config } from "./config.js";
 import { MediaReceiptLedger, type MediaReceipt } from "./media-receipts.js";
 import { AttemptJournal } from "./attempt-journal.js";
@@ -34,6 +35,7 @@ export type VerifiedExportOptions = Readonly<{
   journalDirectory: string;
   traceRoute?: SeparateTraceRoute;
   expectedRootHost?: string;
+  eligibility?: SessionEligibility;
 }> &
   (
     | { readback: IndependentReadback; monitorTrust?: never }
@@ -112,6 +114,7 @@ class SerialExporter implements SpanExporter {
 function trackMediaFailures(
   spanProcessor: LangfuseSpanProcessor,
   ledger?: MediaReceiptLedger,
+  gate?: SessionGate,
 ): () => void {
   type Upload = Parameters<typeof uploadMedia>[0];
   type MediaService = {
@@ -139,13 +142,15 @@ function trackMediaFailures(
         : { error: error instanceof Error ? error.message : String(error) }),
     });
     try {
+      if (gate) await gate.check();
       mediaId = (await args.media.getId()) ?? mediaId;
       sha256 = (await args.media.getSha256Hash()) ?? null;
+      if (gate) await gate.check();
       await uploadMedia({ ...args, apiClient: service.apiClient, logger: service.logger });
       await ledger?.record(receipt("uploaded"));
     } catch (error) {
       failures.push(error);
-      await ledger?.record(receipt("failed", error));
+      if (!gate?.holdReason()) await ledger?.record(receipt("failed", error));
       throw error;
     }
   };
@@ -180,6 +185,7 @@ export function setupInstrumentation(
   config: Config,
   rolloutFile?: string,
   approved?: VerifiedExportOptions,
+  gate?: SessionGate,
 ): Instrumentation {
   // No configuration/env flag enables this. Only an explicitly constructed
   // in-process harness/bootstrap may supply an authorized independent reader.
@@ -213,6 +219,7 @@ export function setupInstrumentation(
         approvedReader,
         true, // export progress is not the required per-turn storage checkpoint
         approved.expectedRootHost !== undefined,
+        gate?.check,
       )
     : undefined;
   const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");
@@ -238,6 +245,7 @@ export function setupInstrumentation(
   const checkMedia = trackMediaFailures(
     spanProcessor,
     rolloutFile ? new MediaReceiptLedger(rolloutFile) : undefined,
+    gate,
   );
 
   const provider = new NodeTracerProvider({

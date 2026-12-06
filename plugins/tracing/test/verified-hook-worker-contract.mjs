@@ -91,9 +91,10 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   for (const dir of [cwd, journal, logs]) await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const rollout = join(logs, "rollout.jsonl");
   const job = join(d, "synthetic-job.json");
+  const sessionId = "12345678-1234-1234-1234-123456789abc";
   const payload = {
     hook_event_name: "Stop",
-    session_id: "synthetic-session",
+    session_id: sessionId,
     turn_id: "synthetic-turn",
     transcript_path: rollout,
   };
@@ -102,7 +103,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   await fs.writeFile(
     rollout,
     [
-      ev("session_meta", { id: "synthetic-session", cli_version: "0.149.0" }),
+      ev("session_meta", { id: sessionId, cli_version: "0.149.0" }),
       ev("event_msg", { type: "task_started", turn_id: "synthetic-turn" }),
       ev("event_msg", { type: "user_message", message: "Synthetic, no real data" }),
       ev("response_item", {
@@ -247,13 +248,42 @@ test("explicit Stop and Worker share held batches; independent storage alone per
     clientCertificateSha256,
     clientPrivateKey,
   };
-  async function invoke(worker, approved = true, input = payload, route = traceRoute) {
+  const start = BigInt(Date.parse(timestamp)) * 1_000_000n;
+  const headerOf = async (transcript) =>
+    createHash("sha256")
+      .update((await fs.readFile(transcript, "utf8")).split("\n", 1)[0])
+      .digest("hex");
+  async function invoke(worker, approved = true, input = payload, route = traceRoute, mode) {
+    const path = input.transcript_path;
+    const headerSha = mode ? await headerOf(path) : null;
+    const eligibility = !mode
+      ? ""
+      : `, eligibility: {
+      readCurrent: async ({sessionId, transcriptPath}) => {
+        const i = ++reads;
+        const mode = ${JSON.stringify(mode)};
+        const canonical = ${JSON.stringify(sessionId)};
+        return {
+          denied: mode === "denied" || (mode === "change" && i >= 5) ? [canonical] : [],
+          enrolled: mode === "unenrolled" ? {} : {[canonical]: ${start}n + (mode === "early" ? 1n : 0n)},
+          identity: mode === "missing" ? undefined : {
+            sessionId,
+            transcriptPath,
+            lineage: mode === "fork" ? "fork-unknown" : "verified-original-unforked",
+            originalStartUnixNano: ${start}n,
+            headerSha256: mode === "mismatch" ? "0".repeat(64) : ${JSON.stringify(headerSha)}
+          }
+        };
+      }
+    }`;
+
     const wrapper = `
       import {runHook} from ${JSON.stringify(pathToFileURL(file).href)};
+      let reads = 0;
       try {
         await runHook(${
           approved
-            ? `{project:"synthetic-scope",expectedRootHost:"synthetic-strix",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}, traceRoute:${JSON.stringify(route)}}`
+            ? `{project:"synthetic-scope",expectedRootHost:"synthetic-strix",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}, traceRoute:${JSON.stringify(route)}${eligibility}}`
             : ""
         });
       } catch { process.exitCode=31; }
@@ -285,6 +315,39 @@ test("explicit Stop and Worker share held batches; independent storage alone per
       child.stdin.end(JSON.stringify(input));
     });
   }
+  {
+    for (const mode of ["missing", "denied", "unenrolled", "early", "fork", "mismatch", "change"]) {
+      const denied = await invoke(false, true, payload, traceRoute, mode);
+      assert.equal(denied.code, 31, denied.err);
+      assert.equal(submissions, 0);
+      assert.equal(baseTraces, 0);
+      assert.deepEqual(await fs.readdir(journal), []);
+    }
+    for (const mode of ["denied", "missing", "early"]) {
+      const denied = await invoke(true, true, payload, traceRoute, mode);
+      assert.equal(denied.code, 31, denied.err);
+      await fs.access(job);
+      await assert.rejects(fs.access(job + ".lock"), { code: "ENOENT" });
+      await assert.rejects(fs.access(job + ".status"), { code: "ENOENT" });
+    }
+    const fork = join(logs, "fork.jsonl");
+    await fs.writeFile(
+      fork,
+      (await fs.readFile(rollout, "utf8")).replace(
+        '"cli_version"',
+        '"forked_from_id":"test-fork","cli_version"',
+      ),
+    );
+    const forkRejected = await invoke(
+      false,
+      true,
+      { ...payload, transcript_path: fork },
+      traceRoute,
+      "good",
+    );
+    assert.equal(forkRejected.code, 31, forkRejected.err);
+    assert.equal(submissions, 0);
+  }
   for (const route of [
     { ...traceRoute, project: "wrong" },
     { ...traceRoute, caSha256: "0".repeat(64) },
@@ -299,7 +362,8 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   assert.equal(noAuthority.code, 31, noAuthority.err);
   assert.equal(submissions, 0);
   wrongScope = false;
-  const first = await invoke(false);
+  const gateMode = "good";
+  const first = await invoke(false, true, payload, traceRoute, gateMode);
   assert.equal(first.code, 31, first.err);
   const posts = submissions;
   assert.ok(posts > 0 && observed.size > stored.size);
@@ -307,7 +371,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   const repeatedStop = await invoke(false);
   assert.equal(repeatedStop.code, 31, repeatedStop.err);
   assert.equal(submissions, posts);
-  const held = await invoke(true);
+  const held = await invoke(true, true, payload, traceRoute, gateMode);
   assert.equal(held.code, 0, held.err);
   assert.equal(submissions, posts);
   assert.equal(JSON.parse(await fs.readFile(job + ".status", "utf8")).state, "verification-held");
@@ -325,7 +389,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   await assert.rejects(fs.readFile(rollout + ".langfuse"), { code: "ENOENT" });
   assert.equal(submissions, posts);
   storedHost = "synthetic-strix";
-  const resolved = await invoke(true);
+  const resolved = await invoke(true, true, payload, traceRoute, gateMode);
   assert.equal(resolved.code, 0, resolved.err);
   assert.equal(
     await fs

@@ -179,6 +179,7 @@ export class JournalSpanExporter<T> {
     // callback. Failing early would change the final root span on recovery.
     private readonly requireTurnCheckpoint = false,
     private readonly requireRootHost = false,
+    private readonly checkEligibility?: () => Promise<void>,
   ) {
     if (!project || (receiver.traceRoute && !receiver.verifyTraceAuthority)) {
       throw new Error("missing OTLP project binding");
@@ -195,6 +196,7 @@ export class JournalSpanExporter<T> {
     const work = async (): Promise<void> => {
       let verified = false;
       try {
+        if (this.checkEligibility) await this.checkEligibility();
         if (this.verifyTraceAuthority && !this.authorized) {
           await this.verifyTraceAuthority();
           this.authorized = true;
@@ -215,7 +217,9 @@ export class JournalSpanExporter<T> {
         for (const identity of identities) {
           const key = digest(JSON.stringify(["span", this.project, identity]));
           const binding = digest(JSON.stringify(["span", key]));
+          if (this.checkEligibility) await this.checkEligibility();
           await this.journal.reserve(key, binding);
+          if (this.checkEligibility) await this.checkEligibility();
           if (!(await this.journal.claimSubmission(key, binding))) {
             this.observe({ kind: "held" });
             // Verify only an exact externally-attempted batch. This rejects
@@ -246,6 +250,7 @@ export class JournalSpanExporter<T> {
           0,
           payload,
           this.sender,
+          this.checkEligibility,
         );
         this.observe(outcome);
         if (outcome.kind === "acknowledged" || outcome.kind === "unknown") {

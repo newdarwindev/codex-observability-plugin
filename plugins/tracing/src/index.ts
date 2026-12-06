@@ -8,6 +8,7 @@ import { setDefaultResultOrder } from "node:dns";
 import { setupInstrumentation, type VerifiedExportOptions } from "./instrumentation.js";
 import { RootHostEvidenceError } from "./langfuse-observation-reader.js";
 import { readExternalParentSpanContext } from "./parent-context.js";
+import { bindSessionEligibility, SessionEligibilityError } from "./session-eligibility.js";
 import { markTurnUploaded } from "./sidecar.js";
 import { convertRollout } from "./trace.js";
 import type { HookInput } from "./types.js";
@@ -100,6 +101,19 @@ function startWorker(job: string): void {
 
 async function runWorker(job: string, approved?: VerifiedExportOptions): Promise<void> {
   const lock = `${job}.lock`;
+  let prechecked: string | undefined;
+  if (approved?.eligibility) {
+    prechecked = await fs.readFile(job, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (prechecked === undefined) return;
+    const gate = await bindSessionEligibility(
+      approved.eligibility,
+      JSON.parse(prechecked) as HookInput,
+    );
+    await gate.check();
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await fs.mkdir(lock);
@@ -135,6 +149,9 @@ async function runWorker(job: string, approved?: VerifiedExportOptions): Promise
         throw error;
       }
       try {
+        if (prechecked !== undefined && contents !== prechecked) {
+          throw new SessionEligibilityError("identity-mismatch");
+        }
         await exportHook(JSON.parse(contents) as HookInput, true, approved);
         if ((await fs.readFile(job, "utf8")) === contents) {
           await fs.unlink(job);
@@ -149,8 +166,11 @@ async function runWorker(job: string, approved?: VerifiedExportOptions): Promise
           await fs.writeFile(
             `${job}.status`,
             JSON.stringify({
-              state: "verification-held",
-              ...(error instanceof RootHostEvidenceError ? { reason: error.code } : {}),
+              state:
+                error instanceof SessionEligibilityError ? "eligibility-held" : "verification-held",
+              ...(error instanceof RootHostEvidenceError || error instanceof SessionEligibilityError
+                ? { reason: error.code }
+                : {}),
             }),
             {
               mode: 0o600,
@@ -187,6 +207,9 @@ async function exportHook(
   reportFailure = false,
   approved?: VerifiedExportOptions,
 ): Promise<void> {
+  const gate = approved?.eligibility
+    ? await bindSessionEligibility(approved.eligibility, hookInput)
+    : undefined;
   const config = await getConfig();
   setDebug(config.debug);
   failOnError = config.fail_on_error;
@@ -207,12 +230,13 @@ async function exportHook(
   }
 
   const parentSpanContext = readExternalParentSpanContext(process.env, config.fail_on_error);
+  if (gate && parentSpanContext) throw new SessionEligibilityError("lineage-unresolved");
   if (parentSpanContext && config.trace_seed) {
     debugLog("trace_seed ignored: an external parent trace context takes precedence");
   }
 
   const transcriptPath = hookInput.transcript_path;
-  const instrumentation = setupInstrumentation(config, transcriptPath, approved);
+  const instrumentation = setupInstrumentation(config, transcriptPath, approved, gate);
   let failure: unknown;
 
   try {
@@ -220,6 +244,7 @@ async function exportHook(
       config,
       parentSpanContext,
       stoppedTurnId: hookInput.turn_id ?? undefined,
+      eligibility: gate,
       onProgress: instrumentation.flush,
       // Flush and record each turn before converting the next: a backlog is
       // delivered incrementally instead of all-or-nothing, and only one turn's
@@ -228,7 +253,9 @@ async function exportHook(
       // an unmarked one is retried.
       onTurnExported: async (turnId) => {
         await instrumentation.flush();
+        if (gate) await gate.check();
         await instrumentation.verifiedTurnCheckpoint?.();
+        if (gate) await gate.check();
         await markTurnUploaded(transcriptPath, turnId);
       },
     });
@@ -244,8 +271,10 @@ async function exportHook(
     debugLog("error during flush/shutdown:", error);
   }
 
+  if (gate?.holdReason()) throw gate.holdReason();
   if (failure) {
-    if (config.fail_on_error || reportFailure) throw failure;
+    if (failure instanceof SessionEligibilityError || config.fail_on_error || reportFailure)
+      throw failure;
     debugLog("export incomplete; leaving the remaining turns unmarked so they stay retryable");
   }
 }

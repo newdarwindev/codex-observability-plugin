@@ -154,12 +154,16 @@ export async function submitBoundOtlpJson(
   ordinal: number,
   payload: string,
   forwardOnce: (payload: string) => Promise<Response>,
+  checkEligibility?: () => Promise<void>,
 ): Promise<Result> {
   const batch = bindOtlpJson(project, attempt, ordinal, payload);
+  if (checkEligibility) await checkEligibility();
   await journal.reserve(batch.key, batch.binding);
+  if (checkEligibility) await checkEligibility();
   if (!(await journal.claimSubmission(batch.key, batch.binding))) return { kind: "held" };
   let result: Ack;
   try {
+    if (checkEligibility) await checkEligibility();
     result = parseOtlpJsonAck(await forwardOnce(batch.payload), batch.spans.length);
   } catch {
     return UNKNOWN;
