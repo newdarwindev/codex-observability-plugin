@@ -54,7 +54,7 @@ JOURNAL_JS="$out/attempt-journal.js" RECEIPT_JS="$out/telemetry-receipt.js" \
   node --test plugins/tracing/test/{attempt-journal-contract,telemetry-receipt-contract}.mjs
 ```
 
-Neither the Stop hook nor the Worker calls this API yet. The current SDK does
+In the default CLI path neither Stop nor Worker calls this API. The legacy SDK does
 not report structured partial acceptance to its ordinary success callback,
 and the current pipeline can export multiple batches before the per-turn
 checkpoint. Integration must identify those exact batches at the common
@@ -99,8 +99,8 @@ the compiled `otlp-json-attempt.js`; no service credentials are needed.
 serializer, existing private journal, explicitly bound project/receiver, and
 typed outcome listener. Use the package-root `JsonTraceSerializer` from
 `@opentelemetry/otlp-transformer@0.222.0` (already the legacy exporter's locked
-dependency). This candidate does not alter the plugin's dependencies or import
-the adapter into either live entrypoint. The contract test exposes precisely
+dependency). The programmatic opt-in uses this direct pinned import; it does not use
+the adapter in the legacy CLI path. The contract test exposes precisely
 that symbol and the legacy exporter from a hash-verified release fixture with
 CLI startup removed; use the exact 0.4.13 fixture referenced in the test,
 not the working installation or any real sessions.
@@ -115,8 +115,38 @@ particular live collector. Opaque per-span claims also hold changed batching
 or order after a submission. A crash/conflict can hold spans never submitted,
 which requires reconciliation; this prototype chooses that over replay.
 
-Current Stop/Worker code must not swap this adapter in without a typed,
+A production Stop/Worker bootstrap must not opt in without a typed,
 independent, durable checkpointing path. The ordinary SDK callback is
 intentionally non-success even for full intake acknowledgement, while the
 typed listener exposes the precise acceptance result. This prevents an
 accidental success checkpoint if code still relies solely on SDK flush.
+
+## Default-off Stop and Worker proof
+
+The programmatic `runHook(approved)` path is opt-in only: the CLI invokes
+`runHook()`, and no environment/config switch enables verified export. Provide
+one shared private journal, an authorized project scope, and an independently
+authorized storage reader. The programmatic Stop exports synchronously; it
+will not spawn a detached worker that cannot inherit the approved reader.
+The programmatic Worker accepts an existing exact job, holds it without retry
+when verification is pending, and removes it only on completed verification.
+
+An SDK progress acknowledgement on this path lets conversion finish without
+rewriting root-span content after an intake rejection. It is not a delivery
+receipt: `verifiedTurnCheckpoint` requires every emitted batch to have exact
+same-scope independent storage evidence before the original turn sidecar is
+marked. A reconstructed batch can be reconciled only if its complete serialized
+digest matches a previously submitted durable journal record. The checkpoint
+can therefore hold if restart changes the batch bytes or boundaries. Neither
+the reader nor an operational bootstrap is shipped; production route/auth
+and media handling, journal lifecycle, status migration, and end-to-end
+storage readback still require separate qualification.
+
+The temporary built-bundle test exercises the actual programmatic Stop and
+Worker in separate processes with a shared synthetic journal and a fake
+storage endpoint independent of intake's acknowledgement. A partial response,
+a repeated Stop, held Workers, and wrong-project evidence cannot mark the
+turn. Supplying the complete set in the correct project resolves it without a
+second POST. The extra fixture with no opt-in runs the unchanged legacy path.
+Build only into a temporary output directory for this test and pass
+`VERIFIED_HOOK_FIXTURE_BUNDLE` as its test input, never as an install artifact.

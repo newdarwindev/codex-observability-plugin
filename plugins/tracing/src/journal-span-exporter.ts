@@ -9,6 +9,18 @@ import { bindOtlpJson, submitBoundOtlpJson } from "./otlp-json-attempt.js";
 type Serializer<T> = { serializeRequest(spans: T[]): Uint8Array | undefined };
 type Outcome = Awaited<ReturnType<typeof submitBoundOtlpJson>>;
 type ExportResult = { code: 0 | 1; error?: Error };
+type ReadbackBinding = Readonly<{
+  project: string;
+  batchId: string;
+  identities: readonly string[];
+}>;
+type ReadbackEvidence = Readonly<{
+  project: string;
+  batchId: string;
+  identities: readonly string[];
+  source: "independent-storage";
+}>;
+export type IndependentReadback = (binding: ReadbackBinding) => Promise<ReadbackEvidence>;
 type ReceiverConfig = {
   baseUrl: string;
   publicKey: string;
@@ -24,47 +36,68 @@ function digest(value: string): string {
 
 function makeSender(config: ReceiverConfig) {
   const url = new URL(config.baseUrl.replace(/\/$/, "") + "/api/public/otel/v1/traces");
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
-      !url.pathname.endsWith("/api/public/otel/v1/traces") || !config.publicKey || !config.secretKey) {
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !url.pathname.endsWith("/api/public/otel/v1/traces") ||
+    !config.publicKey ||
+    !config.secretKey
+  ) {
     throw new Error("invalid OTLP receiver binding");
   }
   const auth = Buffer.from(config.publicKey + ":" + config.secretKey).toString("base64");
-  return (payload: string): Promise<{ status: number; contentType: string | undefined; body: string }> => {
+  return (
+    payload: string,
+  ): Promise<{ status: number; contentType: string | undefined; body: string }> => {
     const compressed = gzipSync(payload);
     return new Promise((resolve, reject) => {
       const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
-      const req = transport(url, {method: "POST", headers: {
-        "Content-Type": "application/json",
-        "Content-Encoding": "gzip",
-        "Content-Length": compressed.length,
-        Authorization: "Basic " + auth,
-        "x-langfuse-ingestion-version": "4",
-        "User-Agent": "OTel-OTLP-Exporter-JavaScript/0.222.0",
-      }}, (res) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        res.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > RESPONSE_LIMIT) {
-            res.destroy(new Error("OTLP response exceeded bound"));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on("end", () => {
-          clearTimeout(timer);
-          try {
-            const body = new TextDecoder("utf-8", {fatal:true}).decode(Buffer.concat(chunks));
-            resolve({status:res.statusCode ?? 0, contentType:res.headers["content-type"], body});
-          } catch {
-            reject(new Error("invalid OTLP response encoding"));
-          }
-        });
-        res.on("error", () => {
-          clearTimeout(timer);
-          reject(new Error("OTLP response unavailable"));
-        });
-      });
+      const req = transport(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+            "Content-Length": compressed.length,
+            Authorization: "Basic " + auth,
+            "x-langfuse-ingestion-version": "4",
+            "User-Agent": "OTel-OTLP-Exporter-JavaScript/0.222.0",
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > RESPONSE_LIMIT) {
+              res.destroy(new Error("OTLP response exceeded bound"));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            clearTimeout(timer);
+            try {
+              const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+              resolve({
+                status: res.statusCode ?? 0,
+                contentType: res.headers["content-type"],
+                body,
+              });
+            } catch {
+              reject(new Error("invalid OTLP response encoding"));
+            }
+          });
+          res.on("error", () => {
+            clearTimeout(timer);
+            reject(new Error("OTLP response unavailable"));
+          });
+        },
+      );
       const timer = setTimeout(() => req.destroy(new Error("OTLP response timed out")), TIMEOUT_MS);
       req.on("error", () => {
         clearTimeout(timer);
@@ -78,12 +111,14 @@ function makeSender(config: ReceiverConfig) {
 /** Structurally implements the public SpanExporter seam.
  * Explicit construction opts in. The caller must supply a pinned OTLP JSON
  * serializer and a stable authorized receiver/project scope. Every outcome
- * intentionally remains non-success to the ordinary SDK callback until a
- * future independently verified storage checkpoint exists.
+ * remains non-success to the SDK callback unless an injected independent
+ * storage reader proves that exact submitted batch. No reader is built in.
  */
 export class JournalSpanExporter<T> {
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
+  private unverified = false;
+  private verifiedBatches = 0;
   private readonly sender: ReturnType<typeof makeSender>;
 
   constructor(
@@ -92,6 +127,10 @@ export class JournalSpanExporter<T> {
     private readonly project: string,
     receiver: ReceiverConfig,
     private readonly observe: (outcome: Outcome) => void,
+    private readonly readback?: IndependentReadback,
+    // Only the mandatory per-turn checkpoint may consume this progress-only
+    // callback. Failing early would change the final root span on recovery.
+    private readonly requireTurnCheckpoint = false,
   ) {
     if (!project) throw new Error("missing OTLP project binding");
     this.sender = makeSender(receiver);
@@ -99,38 +138,105 @@ export class JournalSpanExporter<T> {
 
   export(spans: T[], callback: (result: ExportResult) => void): void {
     if (this.closed) {
-      callback({code:1, error:new Error("OTLP exporter is closed")});
+      callback({ code: 1, error: new Error("OTLP exporter is closed") });
       return;
     }
     const work = async (): Promise<void> => {
+      let verified = false;
       try {
         const serialized = this.serializer.serializeRequest(spans);
         if (!serialized?.byteLength || serialized.byteLength > REQUEST_LIMIT) {
           throw new Error("invalid serialized OTLP batch");
         }
-        const payload = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(serialized);
+        const payload = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          serialized,
+        );
         const identities = bindOtlpJson(this.project, "opaque-span-set", 0, payload).spans;
         // Conservative per-span claims also block overlapping, rearranged
         // batches. A crash/conflict before the batch claim can quarantine
         // unsent spans; it cannot send any spanning the conflict.
+        const batchId = digest(JSON.stringify(["batch", identities]));
+        const bound = bindOtlpJson(this.project, batchId, 0, payload);
         for (const identity of identities) {
           const key = digest(JSON.stringify(["span", this.project, identity]));
           const binding = digest(JSON.stringify(["span", key]));
           await this.journal.reserve(key, binding);
-          if (!await this.journal.claimSubmission(key, binding)) {
+          if (!(await this.journal.claimSubmission(key, binding))) {
             this.observe({ kind: "held" });
+            // Verify only an exact externally-attempted batch. This rejects
+            // altered payloads and virgin/partly fenced overlapping batches.
+            if (this.readback) {
+              try {
+                const status = await this.journal.read(bound.key, bound.binding);
+                if (status === "submission-uncertain" || status === "accepted-incomplete") {
+                  verified = await this.verifyStored(batchId, identities);
+                }
+              } catch {
+                // No exact evidence; preserve the hold without another send.
+              }
+            }
             return;
           }
         }
-        const batchId = digest(JSON.stringify(["batch", identities]));
-        this.observe(await submitBoundOtlpJson(this.journal, this.project, batchId, 0, payload, this.sender));
+        const outcome = await submitBoundOtlpJson(
+          this.journal,
+          this.project,
+          batchId,
+          0,
+          payload,
+          this.sender,
+        );
+        this.observe(outcome);
+        if (outcome.kind === "acknowledged" || outcome.kind === "unknown") {
+          verified = await this.verifyStored(batchId, identities);
+        }
       } catch {
-        this.observe({kind:"unknown"});
+        this.observe({ kind: "unknown" });
       } finally {
-        callback({code:1, error:new Error("OTLP storage is not independently verified")});
+        this.unverified ||= !verified;
+        if (verified) this.verifiedBatches++;
+        callback(
+          verified || this.requireTurnCheckpoint
+            ? { code: 0 }
+            : { code: 1, error: new Error("OTLP storage is not independently verified") },
+        );
       }
     };
     this.pending = this.pending.then(work, work);
+  }
+
+  private async verifyStored(batchId: string, identities: readonly string[]): Promise<boolean> {
+    if (!this.readback) return false;
+    // The injected function must be an independently authorized storage
+    // reader, never an intake acknowledgement or a constructed local echo.
+    // Bound our wait even if a defective adapter ignores cancellation.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const evidence = await Promise.race([
+        this.readback(Object.freeze({ project: this.project, batchId, identities })),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("OTLP readback timed out")), 4_000);
+        }),
+      ]);
+      if (
+        evidence.source !== "independent-storage" ||
+        evidence.project !== this.project ||
+        evidence.batchId !== batchId ||
+        evidence.identities.length !== identities.length
+      )
+        return false;
+      const actual = new Set(evidence.identities);
+      return identities.every((expected) => actual.has(expected));
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async verifiedTurnCheckpoint(): Promise<void> {
+    await this.pending;
+    if (this.unverified || !this.verifiedBatches)
+      throw new Error("OTLP turn storage is not independently verified");
+    this.verifiedBatches = 0;
   }
 
   forceFlush(): Promise<void> {

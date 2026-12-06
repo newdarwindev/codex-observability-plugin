@@ -6,6 +6,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { setLangfuseTracerProvider } from "@langfuse/tracing";
 import { CompressionAlgorithm } from "@opentelemetry/otlp-exporter-base";
+import { JsonTraceSerializer } from "@opentelemetry/otlp-transformer";
 import {
   defaultResource,
   detectResources,
@@ -17,6 +18,14 @@ import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 
 import type { Config } from "./config.js";
 import { MediaReceiptLedger, type MediaReceipt } from "./media-receipts.js";
+import { AttemptJournal } from "./attempt-journal.js";
+import { JournalSpanExporter, type IndependentReadback } from "./journal-span-exporter.js";
+
+export type VerifiedExportOptions = Readonly<{
+  project: string;
+  journalDirectory: string;
+  readback: IndependentReadback;
+}>;
 
 const TRACE_ID_HEX_CHARS = 32;
 const SPAN_ID_HEX_CHARS = 16;
@@ -45,6 +54,7 @@ function seededId(kind: "trace" | "span"): string {
 export type Instrumentation = {
   /** Export every buffered span; rejects if the export fails. */
   flush: () => Promise<void>;
+  verifiedTurnCheckpoint?: () => Promise<void>;
   /** Flush buffered spans and tear down the tracer provider. */
   shutdown: () => Promise<void>;
 };
@@ -153,15 +163,33 @@ function buildResource() {
  * between turns keeps a backlog of pending turns from piling up in memory.
  * `shutdown()` below calls `forceFlush()` before the process exits.
  */
-export function setupInstrumentation(config: Config, rolloutFile?: string): Instrumentation {
+export function setupInstrumentation(
+  config: Config,
+  rolloutFile?: string,
+  approved?: VerifiedExportOptions,
+): Instrumentation {
+  // No configuration/env flag enables this. Only an explicitly constructed
+  // in-process harness/bootstrap may supply an authorized independent reader.
+  const verifiedExporter = approved
+    ? new JournalSpanExporter<ReadableSpan>(
+        JsonTraceSerializer,
+        new AttemptJournal(approved.journalDirectory),
+        approved.project,
+        { baseUrl: config.base_url, publicKey: config.public_key!, secretKey: config.secret_key! },
+        () => {},
+        approved.readback,
+        true, // export progress is not the required per-turn storage checkpoint
+      )
+    : undefined;
   const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");
   const exporter = new SerialExporter(
-    new OTLPTraceExporter({
-      url: `${config.base_url.replace(/\/$/, "")}/api/public/otel/v1/traces`,
-      headers: { Authorization: `Basic ${auth}`, "x-langfuse-ingestion-version": "4" },
-      timeoutMillis: 15_000,
-      compression: CompressionAlgorithm.GZIP,
-    }),
+    verifiedExporter ??
+      new OTLPTraceExporter({
+        url: `${config.base_url.replace(/\/$/, "")}/api/public/otel/v1/traces`,
+        headers: { Authorization: `Basic ${auth}`, "x-langfuse-ingestion-version": "4" },
+        timeoutMillis: 15_000,
+        compression: CompressionAlgorithm.GZIP,
+      }),
   );
   const spanProcessor = new LangfuseSpanProcessor({
     publicKey: config.public_key,
@@ -192,6 +220,9 @@ export function setupInstrumentation(config: Config, rolloutFile?: string): Inst
   setLangfuseTracerProvider(provider);
 
   return {
+    ...(verifiedExporter
+      ? { verifiedTurnCheckpoint: () => verifiedExporter.verifiedTurnCheckpoint() }
+      : {}),
     flush: async () => {
       await spanProcessor.forceFlush();
       checkMedia();
