@@ -19,7 +19,11 @@ import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { Config } from "./config.js";
 import { MediaReceiptLedger, type MediaReceipt } from "./media-receipts.js";
 import { AttemptJournal } from "./attempt-journal.js";
-import { JournalSpanExporter, type IndependentReadback } from "./journal-span-exporter.js";
+import {
+  JournalSpanExporter,
+  type IndependentReadback,
+  type SeparateTraceRoute,
+} from "./journal-span-exporter.js";
 import {
   createLangfuseObservationReader,
   type MonitorTrust,
@@ -28,6 +32,7 @@ import {
 export type VerifiedExportOptions = Readonly<{
   project: string;
   journalDirectory: string;
+  traceRoute?: SeparateTraceRoute;
 }> &
   (
     | { readback: IndependentReadback; monitorTrust?: never }
@@ -177,7 +182,7 @@ export function setupInstrumentation(
 ): Instrumentation {
   // No configuration/env flag enables this. Only an explicitly constructed
   // in-process harness/bootstrap may supply an authorized independent reader.
-  const approvedReader = approved?.monitorTrust
+  const monitorReader = approved?.monitorTrust
     ? createLangfuseObservationReader({
         baseUrl: config.base_url,
         publicKey: config.public_key!,
@@ -185,13 +190,23 @@ export function setupInstrumentation(
         project: approved.project,
         trust: approved.monitorTrust,
       })
-    : approved?.readback;
+    : undefined;
+  if (approved?.traceRoute && !monitorReader) {
+    throw new Error("separate trace route requires the approved monitor authority");
+  }
+  const approvedReader = monitorReader ?? approved?.readback;
   const verifiedExporter = approved
     ? new JournalSpanExporter<ReadableSpan>(
         JsonTraceSerializer,
         new AttemptJournal(approved.journalDirectory),
         approved.project,
-        { baseUrl: config.base_url, publicKey: config.public_key!, secretKey: config.secret_key! },
+        {
+          baseUrl: config.base_url,
+          publicKey: config.public_key!,
+          secretKey: config.secret_key!,
+          traceRoute: approved.traceRoute,
+          verifyTraceAuthority: approved.traceRoute ? monitorReader?.verifyAuthority : undefined,
+        },
         () => {},
         approvedReader,
         true, // export progress is not the required per-turn storage checkpoint

@@ -1,5 +1,5 @@
 // Source-only SpanExporter adapter. Existing Stop/Worker configuration does not import it.
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { gzipSync } from "node:zlib";
@@ -22,10 +22,21 @@ type ReadbackEvidence = Readonly<{
   source: "independent-storage";
 }>;
 export type IndependentReadback = (binding: ReadbackBinding) => Promise<ReadbackEvidence>;
+export type SeparateTraceRoute = Readonly<{
+  project: string;
+  origin: string;
+  caPem: string;
+  caSha256: string;
+  clientCertificatePem: string;
+  clientCertificateSha256: string;
+  clientPrivateKey: string;
+}>;
 type ReceiverConfig = {
   baseUrl: string;
   publicKey: string;
   secretKey: string;
+  traceRoute?: SeparateTraceRoute;
+  verifyTraceAuthority?: () => Promise<void>;
 };
 const REQUEST_LIMIT = 16 * 1024 * 1024;
 const RESPONSE_LIMIT = 64 * 1024;
@@ -35,8 +46,35 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function makeSender(config: ReceiverConfig) {
-  const url = new URL(config.baseUrl.replace(/\/$/, "") + "/api/public/otel/v1/traces");
+function makeSender(config: ReceiverConfig, project: string) {
+  const separate = config.traceRoute;
+  let tls = {};
+  if (separate) {
+    const origin = new URL(separate.origin);
+    if (
+      origin.protocol !== "https:" ||
+      origin.origin !== separate.origin ||
+      origin.origin === new URL(config.baseUrl).origin ||
+      separate.project !== project ||
+      digest(separate.caPem) !== separate.caSha256 ||
+      createHash("sha256")
+        .update(new X509Certificate(separate.clientCertificatePem).raw)
+        .digest("hex") !== separate.clientCertificateSha256 ||
+      !separate.clientPrivateKey
+    )
+      throw new Error("unverified separate trace route");
+    tls = {
+      ca: separate.caPem,
+      cert: separate.clientCertificatePem,
+      key: separate.clientPrivateKey,
+      minVersion: "TLSv1.3",
+      maxVersion: "TLSv1.3",
+      rejectUnauthorized: true,
+    };
+  }
+  const url = new URL(
+    (separate?.origin ?? config.baseUrl).replace(/\/$/, "") + "/api/public/otel/v1/traces",
+  );
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
@@ -59,6 +97,7 @@ function makeSender(config: ReceiverConfig) {
       const req = transport(
         url,
         {
+          ...tls,
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -121,6 +160,8 @@ export class JournalSpanExporter<T> {
   private unverified = false;
   private verifiedBatches = 0;
   private readonly sender: ReturnType<typeof makeSender>;
+  private readonly verifyTraceAuthority?: () => Promise<void>;
+  private authorized = false;
 
   constructor(
     private readonly serializer: Serializer<T>,
@@ -133,8 +174,11 @@ export class JournalSpanExporter<T> {
     // callback. Failing early would change the final root span on recovery.
     private readonly requireTurnCheckpoint = false,
   ) {
-    if (!project) throw new Error("missing OTLP project binding");
-    this.sender = makeSender(receiver);
+    if (!project || (receiver.traceRoute && !receiver.verifyTraceAuthority)) {
+      throw new Error("missing OTLP project binding");
+    }
+    this.verifyTraceAuthority = receiver.verifyTraceAuthority;
+    this.sender = makeSender(receiver, project);
   }
 
   export(spans: T[], callback: (result: ExportResult) => void): void {
@@ -145,6 +189,10 @@ export class JournalSpanExporter<T> {
     const work = async (): Promise<void> => {
       let verified = false;
       try {
+        if (this.verifyTraceAuthority && !this.authorized) {
+          await this.verifyTraceAuthority();
+          this.authorized = true;
+        }
         const serialized = this.serializer.serializeRequest(spans);
         if (!serialized?.byteLength || serialized.byteLength > REQUEST_LIMIT) {
           throw new Error("invalid serialized OTLP batch");

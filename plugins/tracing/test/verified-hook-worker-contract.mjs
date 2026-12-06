@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import { createServer } from "node:https";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -38,6 +38,51 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   const caPem = await fs.readFile(caFile, "utf8");
   const caSha256 = createHash("sha256").update(caPem).digest("hex");
   const tls = { key: await fs.readFile(keyFile), cert: caPem };
+  const clientKey = join(d, "client-key.pem"),
+    clientRequest = join(d, "client.csr"),
+    clientCert = join(d, "client-cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-new",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-subj",
+      "/CN=synthetic-client",
+      "-keyout",
+      clientKey,
+      "-out",
+      clientRequest,
+    ],
+    { stdio: "ignore" },
+  );
+  execFileSync(
+    "openssl",
+    [
+      "x509",
+      "-req",
+      "-in",
+      clientRequest,
+      "-CA",
+      caFile,
+      "-CAkey",
+      keyFile,
+      "-set_serial",
+      "5",
+      "-days",
+      "1",
+      "-out",
+      clientCert,
+    ],
+    { stdio: "ignore" },
+  );
+  const clientCertificatePem = await fs.readFile(clientCert, "utf8");
+  const clientCertificateSha256 = createHash("sha256")
+    .update(new X509Certificate(clientCertificatePem).raw)
+    .digest("hex");
+  const clientPrivateKey = await fs.readFile(clientKey, "utf8");
   const cwd = join(d, "work");
   const journal = join(d, "journal");
   const home = join(d, "home");
@@ -84,8 +129,26 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   const stored = new Set();
   const observed = new Set();
   let submissions = 0;
+  let baseTraces = 0,
+    mediaRequests = 0;
+  let mediaOnTrace = 0;
+  const auth = "Basic " + Buffer.from("pk-lf-synthetic:sk-lf-synthetic").toString("base64");
   let proofs = 0;
   let wrongScope = false;
+  const processTrace = (req, res, body) => {
+    assert.equal(req.url, "/api/public/otel/v1/traces");
+    assert.equal(req.headers.authorization, auth);
+    assert.equal(req.headers["content-encoding"], "gzip");
+    submissions++;
+    const sent = JSON.parse(gunzipSync(body).toString("utf8"))
+      .resourceSpans.flatMap((y) => y.scopeSpans)
+      .flatMap((y) => y.spans)
+      .map((y) => y.traceId + ":" + y.spanId);
+    for (const id of sent) observed.add(id);
+    for (const id of sent.slice(0, -1)) stored.add(id);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end('{"partialSuccess":{"rejectedSpans":"1"}}');
+  };
   const server = createServer(tls, async (req, res) => {
     assert.equal(req.socket.remoteAddress, "127.0.0.1");
     const parts = [];
@@ -113,32 +176,63 @@ test("explicit Stop and Worker share held batches; independent storage alone per
       res.end(JSON.stringify(sample));
       return;
     }
-    assert.equal(req.url, "/api/public/otel/v1/traces");
-    assert.equal(
-      req.headers.authorization,
-      "Basic " + Buffer.from("pk-lf-synthetic:sk-lf-synthetic").toString("base64"),
-    );
-    assert.equal(req.headers["content-encoding"], "gzip");
-    submissions++;
-    const sent = JSON.parse(gunzipSync(body).toString("utf8"))
-      .resourceSpans.flatMap((y) => y.scopeSpans)
-      .flatMap((y) => y.spans)
-      .map((y) => y.traceId + ":" + y.spanId);
-    for (const id of sent) observed.add(id);
-    for (const id of sent.slice(0, -1)) stored.add(id);
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end('{"partialSuccess":{"rejectedSpans":"1"}}');
+    if (req.url.startsWith("/api/public/media")) {
+      mediaRequests++;
+      assert.equal(req.headers.authorization, auth);
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    baseTraces++;
+    processTrace(req, res, body);
   });
+  const traceServer = createServer(
+    {
+      ...tls,
+      ca: caPem,
+      requestCert: true,
+      rejectUnauthorized: true,
+      minVersion: "TLSv1.3",
+      maxVersion: "TLSv1.3",
+    },
+    async (req, res) => {
+      assert.equal(req.socket.getProtocol(), "TLSv1.3");
+      assert.equal(
+        createHash("sha256").update(req.socket.getPeerCertificate().raw).digest("hex"),
+        clientCertificateSha256,
+      );
+      if (req.url.startsWith("/api/public/media")) {
+        mediaOnTrace++;
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const parts = [];
+      for await (const chunk of req) parts.push(chunk);
+      processTrace(req, res, Buffer.concat(parts));
+    },
+  );
+  await new Promise((resolve) => traceServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => traceServer.close(resolve)));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `https://127.0.0.1:${server.address().port}`;
-  async function invoke(worker, approved = true, input = payload) {
+  const traceRoute = {
+    origin: `https://127.0.0.1:${traceServer.address().port}`,
+    project: "synthetic-scope",
+    caPem,
+    caSha256,
+    clientCertificatePem,
+    clientCertificateSha256,
+    clientPrivateKey,
+  };
+  async function invoke(worker, approved = true, input = payload, route = traceRoute) {
     const wrapper = `
       import {runHook} from ${JSON.stringify(pathToFileURL(file).href)};
       try {
         await runHook(${
           approved
-            ? `{project:"synthetic-scope",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}}`
+            ? `{project:"synthetic-scope",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}, traceRoute:${JSON.stringify(route)}}`
             : ""
         });
       } catch { process.exitCode=31; }
@@ -170,6 +264,20 @@ test("explicit Stop and Worker share held batches; independent storage alone per
       child.stdin.end(JSON.stringify(input));
     });
   }
+  for (const route of [
+    { ...traceRoute, project: "wrong" },
+    { ...traceRoute, caSha256: "0".repeat(64) },
+    { ...traceRoute, clientCertificateSha256: "0".repeat(64) },
+  ]) {
+    const blocked = await invoke(false, true, payload, route);
+    assert.equal(blocked.code, 31, blocked.err);
+    assert.equal(submissions, 0);
+  }
+  wrongScope = true;
+  const noAuthority = await invoke(false);
+  assert.equal(noAuthority.code, 31, noAuthority.err);
+  assert.equal(submissions, 0);
+  wrongScope = false;
   const first = await invoke(false);
   assert.equal(first.code, 31, first.err);
   const posts = submissions;
@@ -200,6 +308,38 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   await assert.rejects(fs.readFile(job), { code: "ENOENT" });
   assert.equal(submissions, posts);
 
+  assert.equal(baseTraces, 0);
+  assert.equal(mediaOnTrace, 0);
+  const mediaRollout = join(logs, "media-only.jsonl");
+  const media = ev("response_item", {
+    type: "message",
+    role: "user",
+    content: [
+      {
+        type: "input_image",
+        image_url:
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=",
+      },
+    ],
+  });
+  const mediaEvents = (await fs.readFile(rollout, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  mediaEvents[0].payload.id = "synthetic-media-session";
+  mediaEvents.splice(2, 0, media);
+  await fs.writeFile(mediaRollout, mediaEvents.map((x) => JSON.stringify(x)).join("\n") + "\n");
+  const triedMedia = await invoke(false, true, {
+    ...payload,
+    session_id: "synthetic-media-session",
+    transcript_path: mediaRollout,
+  });
+  assert.equal(triedMedia.code, 31, triedMedia.err);
+  assert.ok(mediaRequests > 0);
+  assert.equal(mediaOnTrace, 0);
+  assert.equal(baseTraces, 0);
+  await assert.rejects(fs.readFile(mediaRollout + ".langfuse"), { code: "ENOENT" });
+
   // No programmatic opt-in: the legacy production-default hook is unchanged.
   const legacyRollout = join(logs, "legacy.jsonl");
   await fs.copyFile(rollout, legacyRollout);
@@ -207,6 +347,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   const legacy = await invoke(false, false, { ...payload, transcript_path: legacyRollout });
   assert.equal(legacy.code, 0, legacy.err);
   assert.equal(await fs.readFile(legacyRollout + ".langfuse", "utf8"), "synthetic-turn\n");
-  assert.ok(submissions > posts);
+  assert.ok(baseTraces > 0);
+  assert.equal(mediaOnTrace, 0);
   assert.equal(proofs, beforeLegacyProof);
 });

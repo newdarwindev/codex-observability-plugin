@@ -176,3 +176,24 @@ The sealed fake-TLS tests use a freshly generated disposable issuer, check
 query/header/body/response boundaries, and exercise actual programmatic
 Stop and Worker through the HTTPS reader. No certificate or generated
 bundle is committed.
+
+## Explicit traces-only split
+
+The verified programmatic path may additionally supply a `traceRoute` bound to
+the same exact approved project. It specifies a separate HTTPS **origin** for
+the fixed OTLP trace path, plus the already approved CA and client-leaf
+fingerprints and supplied TLS material. The traces-only path uses TLS 1.3 with
+hostname verification and presents only that client leaf. A mismatched project,
+CA digest, or leaf fingerprint fails closed. The existing base monitor's
+singleton project check runs before any separate-route submission claim.
+The base URL used by independent storage readback and the existing media API
+does not change. The default CLI, no-split verified path and legacy media
+handling are unchanged. No fallback redirects or new bearer credentials are
+introduced; all material is supplied only by an explicit programmatic caller.
+Production admission parity and the approval to deploy remain independent.
+
+The two-origin synthetic test checks exact TLS/mTLS identity, no base trace
+POSTs when split, and no media requests at the traces-only receiver. A real
+synthetic one-pixel media event goes to the unchanged base API and its failure
+does not mark the turn complete. It also verifies media/readback routing and
+unchanged default behavior without installing the candidate.

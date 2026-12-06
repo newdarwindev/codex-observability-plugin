@@ -49,7 +49,9 @@ function verifiedOrigin(authority: Authority): URL {
 
 /** Stateless, independently authenticated read-only HTTPS. No fallback, redirects,
  * retries, ingestion callbacks, local record capture, or access discovery. */
-export function createLangfuseObservationReader(authority: Authority): IndependentReadback {
+export function createLangfuseObservationReader(
+  authority: Authority,
+): IndependentReadback & { verifyAuthority: () => Promise<void> } {
   const url = verifiedOrigin(authority);
   const auth =
     "Basic " + Buffer.from(authority.publicKey + ":" + authority.secretKey).toString("base64");
@@ -110,7 +112,17 @@ export function createLangfuseObservationReader(authority: Authority): Independe
       req.end();
     });
 
-  return async (binding) => {
+  async function verifyProject(signal: AbortSignal): Promise<void> {
+    const metadata = await get("/api/public/projects", 16 * 1024, signal);
+    if (
+      !Array.isArray(metadata.data) ||
+      metadata.data.length !== 1 ||
+      record(metadata.data[0]).id !== authority.project
+    )
+      throw new Error("Readback project authority does not match");
+  }
+
+  const read: IndependentReadback = async (binding) => {
     if (
       binding.project !== authority.project ||
       !/^[a-f0-9]{64}$/.test(binding.batchId) ||
@@ -149,14 +161,7 @@ export function createLangfuseObservationReader(authority: Authority): Independe
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), BUDGET_MS);
     try {
-      const metadata = await get("/api/public/projects", 16 * 1024, controller.signal);
-      if (
-        !Array.isArray(metadata.data) ||
-        metadata.data.length !== 1 ||
-        record(metadata.data[0]).id !== authority.project
-      ) {
-        throw new Error("Readback project authority does not match");
-      }
+      await verifyProject(controller.signal);
       const stored: string[] = [];
       let next = 0;
       await Promise.all(
@@ -210,4 +215,7 @@ export function createLangfuseObservationReader(authority: Authority): Independe
       controller.abort();
     }
   };
+  return Object.assign(read, {
+    verifyAuthority: () => verifyProject(AbortSignal.timeout(BUDGET_MS)),
+  });
 }
