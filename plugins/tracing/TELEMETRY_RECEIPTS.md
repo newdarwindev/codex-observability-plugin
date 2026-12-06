@@ -61,3 +61,34 @@ checkpoint. Integration must identify those exact batches at the common
 transport boundary, use this journal before sending, and prevent worker
 resubmission after an ambiguous or partial response. No existing queue or
 checkpoint is migrated by the primitives.
+
+## Structured OTLP/HTTP JSON seam
+
+`otlp-json-attempt.ts` accepts the serialized OTLP/HTTP JSON used by the
+tracing 0.4.13 exporter, binds its exact JSON bytes and extracted trace/span
+identities to one diagnostic-free journal key, and accepts an injected
+single-attempt sender. Nonzero structured `partialSuccess.rejectedSpans`
+is persisted as a partial hold. A zero-rejection warning is separate from
+partial rejection. Missing, malformed, unsupported, or ambiguous responses
+do not authorize another send. A prior claim always blocks a second send;
+changing the body under the same key is a binding error. A full acknowledgement
+does not persist verified storage and leaves the conservative submission
+barrier in place.
+
+The bundled `@opentelemetry/exporter-trace-otlp-http` 0.222.0 builds its
+transport and logging-only partial handler internally. Its public exporter
+config/callback cannot supply the outbound serialized bytes or the structured
+response to a caller. No private SDK internals or diagnostic log interception
+are used here. To wire the seam, inject a reviewed single-attempt implementation
+at the existing public `SpanExporter` boundary, with the pinned serializer,
+exact route/auth/timeout/gzip policies, bounded response reads, and a stable
+persisted batch index shared by Stop and Worker. Validate live compatibility
+separately; the prototype is not a production sender. Only OTLP JSON is
+accepted here because it is the verified encoding of this exact exporter;
+protobuf fails closed.
+
+The loopback synthetic test compares decompressed upload bytes, simulates a
+partial acknowledgement, a lost response, and full acceptance, and then
+verifies that each duplicate call is held without a second request. Run it
+only in an isolated loopback network namespace, with `OTLP_JSON_JS` bound to
+the compiled `otlp-json-attempt.js`; no service credentials are needed.
