@@ -20,12 +20,19 @@ import type { Config } from "./config.js";
 import { MediaReceiptLedger, type MediaReceipt } from "./media-receipts.js";
 import { AttemptJournal } from "./attempt-journal.js";
 import { JournalSpanExporter, type IndependentReadback } from "./journal-span-exporter.js";
+import {
+  createLangfuseObservationReader,
+  type MonitorTrust,
+} from "./langfuse-observation-reader.js";
 
 export type VerifiedExportOptions = Readonly<{
   project: string;
   journalDirectory: string;
-  readback: IndependentReadback;
-}>;
+}> &
+  (
+    | { readback: IndependentReadback; monitorTrust?: never }
+    | { monitorTrust: MonitorTrust; readback?: never }
+  );
 
 const TRACE_ID_HEX_CHARS = 32;
 const SPAN_ID_HEX_CHARS = 16;
@@ -170,6 +177,15 @@ export function setupInstrumentation(
 ): Instrumentation {
   // No configuration/env flag enables this. Only an explicitly constructed
   // in-process harness/bootstrap may supply an authorized independent reader.
+  const approvedReader = approved?.monitorTrust
+    ? createLangfuseObservationReader({
+        baseUrl: config.base_url,
+        publicKey: config.public_key!,
+        secretKey: config.secret_key!,
+        project: approved.project,
+        trust: approved.monitorTrust,
+      })
+    : approved?.readback;
   const verifiedExporter = approved
     ? new JournalSpanExporter<ReadableSpan>(
         JsonTraceSerializer,
@@ -177,7 +193,7 @@ export function setupInstrumentation(
         approved.project,
         { baseUrl: config.base_url, publicKey: config.public_key!, secretKey: config.secret_key! },
         () => {},
-        approved.readback,
+        approvedReader,
         true, // export progress is not the required per-turn storage checkpoint
       )
     : undefined;

@@ -150,3 +150,29 @@ turn. Supplying the complete set in the correct project resolves it without a
 second POST. The extra fixture with no opt-in runs the unchanged legacy path.
 Build only into a temporary output directory for this test and pass
 `VERIFIED_HOOK_FIXTURE_BUNDLE` as its test input, never as an install artifact.
+
+## Exact read-only Langfuse observations adapter
+
+The programmatic opt-in can supply `monitorTrust` (the existing authorized
+HTTPS origin plus CA PEM and its approved SHA-256), rather than a reader
+callback. The shared Stop/Worker setup constructs a state-less HTTPS reader
+from the already bound configured project authority. It checks that the
+authenticated project response names exactly one matching project; it does
+not select a project from trace input or discover credentials. No default CLI
+switch, installer, read proxy, additional authority or credential is added.
+
+Observations are read by prevalidated exact trace and observation IDs, using
+`fields=core` and an exact equality filter, a two-second UTC window around
+the serialized span timestamp, and a limit of two to detect duplicates.
+Maximums are 64 requested IDs, four concurrent GETs, 3.5 seconds per reader
+invocation and 4 KiB per observation response. Redirects, cursors, oversized
+or malformed bodies, unexpected identity/scope/time, and payload fields
+fail closed. Missing rows stay unverified. The only returned evidence is the
+approved project/batch binding and exact stored identities. This does not
+qualify a production cutover or change admission, consent, media handling,
+retention, or uploader configuration.
+
+The sealed fake-TLS tests use a freshly generated disposable issuer, check
+query/header/body/response boundaries, and exercise actual programmatic
+Stop and Worker through the HTTPS reader. No certificate or generated
+bundle is committed.

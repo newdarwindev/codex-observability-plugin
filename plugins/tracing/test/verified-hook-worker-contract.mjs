@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer } from "node:https";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +12,32 @@ import { gunzipSync } from "node:zlib";
 test("explicit Stop and Worker share held batches; independent storage alone permits checkpoint", async (t) => {
   const d = await fs.mkdtemp(join(tmpdir(), "synthetic-verified-hook-"));
   t.after(() => fs.rm(d, { recursive: true, force: true }));
+  const caFile = join(d, "fixture-cert.pem"),
+    keyFile = join(d, "fixture-key.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=fixture",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+      "-keyout",
+      keyFile,
+      "-out",
+      caFile,
+    ],
+    { stdio: "ignore" },
+  );
+  const caPem = await fs.readFile(caFile, "utf8");
+  const caSha256 = createHash("sha256").update(caPem).digest("hex");
+  const tls = { key: await fs.readFile(keyFile), cert: caPem };
   const cwd = join(d, "work");
   const journal = join(d, "journal");
   const home = join(d, "home");
@@ -58,21 +85,30 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   const observed = new Set();
   let submissions = 0;
   let proofs = 0;
-  let wrongScope = true;
-  const server = createServer(async (req, res) => {
+  let wrongScope = false;
+  const server = createServer(tls, async (req, res) => {
     assert.equal(req.socket.remoteAddress, "127.0.0.1");
     const parts = [];
     for await (const chunk of req) parts.push(chunk);
     let body = Buffer.concat(parts);
-    if (req.url === "/storage-proof") {
+    if (req.method === "GET") {
       proofs++;
-      const binding = JSON.parse(body.toString("utf8"));
-      const sample = {
-        source: "independent-storage",
-        project: wrongScope ? "wrong" : binding.project,
-        batchId: binding.batchId,
-        identities: binding.identities.filter((id) => stored.has(id)),
-      };
+      const route = new URL(req.url, "http://fixture");
+      let sample;
+      if (route.pathname === "/api/public/projects") {
+        sample = { data: [{ id: wrongScope ? "wrong" : "synthetic-scope" }] };
+      } else {
+        assert.equal(route.pathname, "/api/public/v2/observations");
+        assert.equal(route.searchParams.get("fields"), "core");
+        const traceId = route.searchParams.get("traceId");
+        const [{ value: id }] = JSON.parse(route.searchParams.get("filter"));
+        sample = {
+          data: stored.has(traceId + ":" + id)
+            ? [{ id, traceId, projectId: "synthetic-scope" }]
+            : [],
+          meta: { cursor: null },
+        };
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(sample));
       return;
@@ -95,17 +131,14 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `https://127.0.0.1:${server.address().port}`;
   async function invoke(worker, approved = true, input = payload) {
     const wrapper = `
       import {runHook} from ${JSON.stringify(pathToFileURL(file).href)};
       try {
         await runHook(${
           approved
-            ? `{project:"synthetic-scope", journalDirectory:${JSON.stringify(journal)}, readback:async binding=>{
-          const r=await fetch(${JSON.stringify(base + "/storage-proof")},{method:"POST", body:JSON.stringify(binding)});
-          return r.json();
-        }}`
+            ? `{project:"synthetic-scope",journalDirectory:${JSON.stringify(journal)}, monitorTrust:${JSON.stringify({ origin: base, caPem, caSha256 })}}`
             : ""
         });
       } catch { process.exitCode=31; }
@@ -115,6 +148,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
         cwd,
         env: {
           PATH: "/usr/bin:/bin",
+          NODE_EXTRA_CA_CERTS: caFile,
           HOME: home,
           CODEX_HOME: cd,
           TRACE_TO_LANGFUSE: "true",
@@ -149,6 +183,7 @@ test("explicit Stop and Worker share held batches; independent storage alone per
   assert.equal(submissions, posts);
   assert.equal(JSON.parse(await fs.readFile(job + ".status", "utf8")).state, "verification-held");
   for (const id of observed) stored.add(id);
+  wrongScope = true;
   const wronglyBound = await invoke(true);
   assert.equal(wronglyBound.code, 0, wronglyBound.err);
   await assert.rejects(fs.readFile(rollout + ".langfuse"), { code: "ENOENT" });

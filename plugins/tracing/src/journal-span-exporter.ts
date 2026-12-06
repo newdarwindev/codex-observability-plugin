@@ -9,10 +9,11 @@ import { bindOtlpJson, submitBoundOtlpJson } from "./otlp-json-attempt.js";
 type Serializer<T> = { serializeRequest(spans: T[]): Uint8Array | undefined };
 type Outcome = Awaited<ReturnType<typeof submitBoundOtlpJson>>;
 type ExportResult = { code: 0 | 1; error?: Error };
-type ReadbackBinding = Readonly<{
+export type ReadbackBinding = Readonly<{
   project: string;
   batchId: string;
   identities: readonly string[];
+  startMillisById: Readonly<Record<string, number>>;
 }>;
 type ReadbackEvidence = Readonly<{
   project: string;
@@ -169,7 +170,7 @@ export class JournalSpanExporter<T> {
               try {
                 const status = await this.journal.read(bound.key, bound.binding);
                 if (status === "submission-uncertain" || status === "accepted-incomplete") {
-                  verified = await this.verifyStored(batchId, identities);
+                  verified = await this.verifyStored(batchId, identities, bound.startMillisById);
                 }
               } catch {
                 // No exact evidence; preserve the hold without another send.
@@ -188,7 +189,7 @@ export class JournalSpanExporter<T> {
         );
         this.observe(outcome);
         if (outcome.kind === "acknowledged" || outcome.kind === "unknown") {
-          verified = await this.verifyStored(batchId, identities);
+          verified = await this.verifyStored(batchId, identities, bound.startMillisById);
         }
       } catch {
         this.observe({ kind: "unknown" });
@@ -205,7 +206,11 @@ export class JournalSpanExporter<T> {
     this.pending = this.pending.then(work, work);
   }
 
-  private async verifyStored(batchId: string, identities: readonly string[]): Promise<boolean> {
+  private async verifyStored(
+    batchId: string,
+    identities: readonly string[],
+    startMillisById: Readonly<Record<string, number>>,
+  ): Promise<boolean> {
     if (!this.readback) return false;
     // The injected function must be an independently authorized storage
     // reader, never an intake acknowledgement or a constructed local echo.
@@ -213,7 +218,9 @@ export class JournalSpanExporter<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const evidence = await Promise.race([
-        this.readback(Object.freeze({ project: this.project, batchId, identities })),
+        this.readback(
+          Object.freeze({ project: this.project, batchId, identities, startMillisById }),
+        ),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("OTLP readback timed out")), 4_000);
         }),
