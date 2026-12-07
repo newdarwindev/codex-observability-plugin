@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createReadStream, type Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -16,6 +17,7 @@ import { TraceFlags, type SpanContext } from "@opentelemetry/api";
 import type { Config } from "./config.js";
 import { currentIdSeed, seedIds } from "./instrumentation.js";
 import { parseArgs, parseSession } from "./parse.js";
+import { SessionEligibilityError, type SessionGate } from "./session-eligibility.js";
 import { loadUploadedTurnIds } from "./sidecar.js";
 import { skillsForToolCall, traceTags } from "./skills.js";
 import type {
@@ -31,18 +33,39 @@ import type {
 } from "./types.js";
 import { debugLog, toText } from "./utils.js";
 
-async function loadSession(file: string): Promise<RolloutLine[]> {
+async function loadSession(file: string, eligibility?: SessionGate): Promise<RolloutLine[]> {
   const lines: RolloutLine[] = [];
   const input = createReadStream(file, { encoding: "utf-8" });
   for await (const raw of createInterface({ input, crlfDelay: Infinity })) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
     try {
-      lines.push(JSON.parse(trimmed) as RolloutLine);
-    } catch {
+      const line = JSON.parse(trimmed) as RolloutLine;
+      if (eligibility) {
+        if (
+          !line ||
+          typeof line !== "object" ||
+          typeof line.timestamp !== "string" ||
+          !Number.isFinite(Date.parse(line.timestamp))
+        ) {
+          throw new SessionEligibilityError("identity-mismatch");
+        }
+        if (!lines.length) {
+          eligibility.validateLoaded(line, createHash("sha256").update(raw).digest("hex"));
+        } else if (line.type === "session_meta") {
+          throw new SessionEligibilityError("lineage-unresolved");
+        }
+      }
+      lines.push(line);
+    } catch (error) {
+      if (eligibility)
+        throw error instanceof SessionEligibilityError
+          ? error
+          : new SessionEligibilityError("identity-mismatch");
       // skip malformed lines rather than aborting the whole upload
     }
   }
+  if (eligibility && !lines.length) eligibility.validateLoaded(undefined, undefined);
   return lines;
 }
 
@@ -685,12 +708,22 @@ export async function convertRollout(
     seenThreadIds?: Set<string>;
     ancestorTurnIds?: ReadonlySet<string>;
     stoppedTurnId?: string;
+    eligibility?: SessionGate;
     /** Awaited after each exported turn, before the next one is converted. */
     onTurnExported?: (turnId: string) => Promise<void>;
     onProgress?: () => Promise<void>;
   },
 ): Promise<string[]> {
-  const { sessionMeta, turns } = parseSession(await loadSession(rolloutFile));
+  const { sessionMeta, turns } = parseSession(await loadSession(rolloutFile, options.eligibility));
+  if (options.eligibility) {
+    // Any earlier turn can appear in a later generation's history; do not
+    // silently filter only the old turn and export its content indirectly.
+    for (const turn of turns) options.eligibility.validateTurnStart(turn.startTime);
+    if (options.parentObservation || options.parentSpanContext || sessionMeta.isSubagentThread) {
+      throw new SessionEligibilityError("lineage-unresolved");
+    }
+    await options.eligibility.check();
+  }
 
   const historyPrefixes: ChatMlMessage[][] = [];
   {
@@ -702,11 +735,13 @@ export async function convertRollout(
   }
   debugLog(`parsed ${turns.length} turn(s) from ${path.basename(rolloutFile)}`);
 
-  const subagentIndex =
+  const subagentIndex: SubagentIndex =
     options.subagentIndex ??
-    (await buildSubagentIndex(rolloutFile, {
-      includeEarlierDays: sessionMeta.isSubagentThread === true,
-    }));
+    (options.eligibility
+      ? { byParent: new Map(), byThread: new Map() }
+      : await buildSubagentIndex(rolloutFile, {
+          includeEarlierDays: sessionMeta.isSubagentThread === true,
+        }));
   const seenThreadIds = options.seenThreadIds ?? new Set<string>();
   seenThreadIds.add(sessionMeta.sessionId);
 
@@ -789,6 +824,7 @@ export async function convertRollout(
       continue;
     }
 
+    if (options.eligibility) await options.eligibility.check();
     const parentSpanContext =
       options.parentSpanContext ??
       (await seededTraceParent(options.config, sessionMeta, turnIndex + 1));

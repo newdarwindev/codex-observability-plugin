@@ -5,8 +5,10 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { setDefaultResultOrder } from "node:dns";
-import { setupInstrumentation } from "./instrumentation.js";
+import { setupInstrumentation, type VerifiedExportOptions } from "./instrumentation.js";
+import { RootHostEvidenceError } from "./langfuse-observation-reader.js";
 import { readExternalParentSpanContext } from "./parent-context.js";
+import { bindSessionEligibility, SessionEligibilityError } from "./session-eligibility.js";
 import { markTurnUploaded } from "./sidecar.js";
 import { convertRollout } from "./trace.js";
 import type { HookInput } from "./types.js";
@@ -26,15 +28,16 @@ let failOnError = process.env.LANGFUSE_CODEX_FAIL_ON_ERROR === "true";
  * `LANGFUSE_CODEX_FAIL_ON_ERROR=true` while testing if you want Codex to report
  * hook failures instead.
  */
-export async function runHook(): Promise<void> {
+export async function runHook(approved?: VerifiedExportOptions): Promise<void> {
   // Link-local IPv6 answers can precede a reachable IPv4 address on .local
   // hosts. Node's fetch then fails before the exporter reaches Langfuse.
   setDefaultResultOrder("ipv4first");
   if (process.env.LANGFUSE_CODEX_WORKER_JOB) {
-    await runWorker(process.env.LANGFUSE_CODEX_WORKER_JOB);
+    await runWorker(process.env.LANGFUSE_CODEX_WORKER_JOB, approved);
     return;
   }
   if (process.env.LANGFUSE_CODEX_SCAN_QUEUE === "true") {
+    if (approved) throw new Error("verified export cannot spawn unbound workers");
     const directory = path.join(os.homedir(), ".codex", "langfuse-queue");
     const files = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
@@ -52,7 +55,7 @@ export async function runHook(): Promise<void> {
     return;
   }
 
-  if (process.env.LANGFUSE_CODEX_ASYNC !== "false" && hookInput.transcript_path) {
+  if (!approved && process.env.LANGFUSE_CODEX_ASYNC !== "false" && hookInput.transcript_path) {
     const config = await getConfig();
     if (config.enabled && config.public_key && config.secret_key) {
       await queueHook(hookInput);
@@ -60,7 +63,7 @@ export async function runHook(): Promise<void> {
     }
   }
 
-  await exportHook(hookInput);
+  await exportHook(hookInput, false, approved);
 }
 
 async function queueHook(input: HookInput): Promise<void> {
@@ -96,8 +99,21 @@ function startWorker(job: string): void {
   child.unref();
 }
 
-async function runWorker(job: string): Promise<void> {
+async function runWorker(job: string, approved?: VerifiedExportOptions): Promise<void> {
   const lock = `${job}.lock`;
+  let prechecked: string | undefined;
+  if (approved?.eligibility) {
+    prechecked = await fs.readFile(job, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (prechecked === undefined) return;
+    const gate = await bindSessionEligibility(
+      approved.eligibility,
+      JSON.parse(prechecked) as HookInput,
+    );
+    await gate.check();
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await fs.mkdir(lock);
@@ -133,7 +149,10 @@ async function runWorker(job: string): Promise<void> {
         throw error;
       }
       try {
-        await exportHook(JSON.parse(contents) as HookInput, true);
+        if (prechecked !== undefined && contents !== prechecked) {
+          throw new SessionEligibilityError("identity-mismatch");
+        }
+        await exportHook(JSON.parse(contents) as HookInput, true, approved);
         if ((await fs.readFile(job, "utf8")) === contents) {
           await fs.unlink(job);
           await fs.rm(`${job}.status`, { force: true });
@@ -141,6 +160,24 @@ async function runWorker(job: string): Promise<void> {
         }
         delay = 1_000;
       } catch (error) {
+        if (approved) {
+          // Hold the existing exact job for explicit independently bound
+          // readback. Do not initiate another ingest attempt in this process.
+          await fs.writeFile(
+            `${job}.status`,
+            JSON.stringify({
+              state:
+                error instanceof SessionEligibilityError ? "eligibility-held" : "verification-held",
+              ...(error instanceof RootHostEvidenceError || error instanceof SessionEligibilityError
+                ? { reason: error.code }
+                : {}),
+            }),
+            {
+              mode: 0o600,
+            },
+          );
+          return;
+        }
         const previous = await fs
           .readFile(`${job}.status`, "utf8")
           .then((value) => JSON.parse(value) as { attempts?: number })
@@ -165,7 +202,14 @@ async function runWorker(job: string): Promise<void> {
   }
 }
 
-async function exportHook(hookInput: HookInput, reportFailure = false): Promise<void> {
+async function exportHook(
+  hookInput: HookInput,
+  reportFailure = false,
+  approved?: VerifiedExportOptions,
+): Promise<void> {
+  const gate = approved?.eligibility
+    ? await bindSessionEligibility(approved.eligibility, hookInput)
+    : undefined;
   const config = await getConfig();
   setDebug(config.debug);
   failOnError = config.fail_on_error;
@@ -186,12 +230,13 @@ async function exportHook(hookInput: HookInput, reportFailure = false): Promise<
   }
 
   const parentSpanContext = readExternalParentSpanContext(process.env, config.fail_on_error);
+  if (gate && parentSpanContext) throw new SessionEligibilityError("lineage-unresolved");
   if (parentSpanContext && config.trace_seed) {
     debugLog("trace_seed ignored: an external parent trace context takes precedence");
   }
 
   const transcriptPath = hookInput.transcript_path;
-  const instrumentation = setupInstrumentation(config, transcriptPath);
+  const instrumentation = setupInstrumentation(config, transcriptPath, approved, gate);
   let failure: unknown;
 
   try {
@@ -199,6 +244,7 @@ async function exportHook(hookInput: HookInput, reportFailure = false): Promise<
       config,
       parentSpanContext,
       stoppedTurnId: hookInput.turn_id ?? undefined,
+      eligibility: gate,
       onProgress: instrumentation.flush,
       // Flush and record each turn before converting the next: a backlog is
       // delivered incrementally instead of all-or-nothing, and only one turn's
@@ -207,6 +253,9 @@ async function exportHook(hookInput: HookInput, reportFailure = false): Promise<
       // an unmarked one is retried.
       onTurnExported: async (turnId) => {
         await instrumentation.flush();
+        if (gate) await gate.check();
+        await instrumentation.verifiedTurnCheckpoint?.();
+        if (gate) await gate.check();
         await markTurnUploaded(transcriptPath, turnId);
       },
     });
@@ -222,8 +271,10 @@ async function exportHook(hookInput: HookInput, reportFailure = false): Promise<
     debugLog("error during flush/shutdown:", error);
   }
 
+  if (gate?.holdReason()) throw gate.holdReason();
   if (failure) {
-    if (config.fail_on_error || reportFailure) throw failure;
+    if (failure instanceof SessionEligibilityError || config.fail_on_error || reportFailure)
+      throw failure;
     debugLog("export incomplete; leaving the remaining turns unmarked so they stay retryable");
   }
 }

@@ -77,6 +77,22 @@ The Stop hook saves each rollout in `~/.codex/langfuse-queue` before starting a 
 
 Run `LANGFUSE_CODEX_SCAN_QUEUE=true node plugins/tracing/dist/index.mjs` on a timer to restart queued jobs after a crash or reboot. Run `python3 plugins/tracing/scripts/recover_completed.py plugins/tracing/dist/index.mjs node` on the same timer to discover completed turns without a checkpoint from the last 30 days. These commands can be used in a systemd user timer or a macOS LaunchAgent.
 
+For an explicitly constructed verified Stop/Worker bootstrap, the optional
+`eligibility.readCurrent` provider supplies current owner-authorized exact
+UUID enrollment cutoffs, permanent denials, and independent evidence binding
+the selected session's original start and unforked lineage to the exact first
+rollout line (UTF-8 SHA-256, without its newline). Missing or inconsistent
+evidence holds the job, including when policy changes before submission. In
+this mode nested rollout discovery and external trace parent attachment are
+not enabled. Any pre-cutoff turn blocks the rollout because older history
+could otherwise be included in a newer generation. Neither mtime nor a queue
+payload is an authority. The provider must enforce freshness and durable
+denials and must fail closed; there is no environment switch, production
+provider, nor authorization bootstrap in this repository slice. Eligibility
+only limits which local sessions may proceed. It does not implement collector
+content projection, change media policy, or cover the standalone legacy
+recovery script until separately integrated.
+
 Run `python3 plugins/tracing/scripts/monitor_delivery.py <CA certificate>` on an independent timer. It writes `~/.codex/langfuse-monitor.json` with queue depth, oldest pending age, failed attempts, media failures, the latest verified backend receipt, and p95 backend visibility delay for up to 20 recent completed turns. It prints an alert and exits with status 2 when a turn or media upload stays pending for more than 60 seconds, or a checkpointed recent turn is not visible after 60 seconds. The healthy-network visibility target is p95 below 10 seconds. The monitor reads credentials from `~/.codex/langfuse.json` and passes them to `curl` through standard input.
 
 ## Contributing
