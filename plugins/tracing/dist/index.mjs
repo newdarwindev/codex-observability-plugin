@@ -1,15 +1,20 @@
 import { createRequire } from "node:module";
 import * as fs$1 from "node:fs/promises";
+import { link, lstat, open, unlink } from "node:fs/promises";
 import * as os$1 from "node:os";
 import * as path$1 from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { X509Certificate, createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { setDefaultResultOrder } from "node:dns";
 import * as fs from "fs";
 import * as zlib from "zlib";
 import { Readable } from "stream";
 import * as path from "path";
-import { createReadStream } from "node:fs";
+import { constants, createReadStream } from "node:fs";
+import { request } from "node:http";
+import { request as request$1 } from "node:https";
+import { gzipSync } from "node:zlib";
 import { createInterface } from "node:readline";
 
 //#region \0rolldown/runtime.js
@@ -2934,7 +2939,7 @@ function bucketFor(state, inst) {
 	return bucket;
 }
 let handoff;
-const open = [];
+const open$1 = [];
 const memo = {
 	alloc(_inst, payload, empty) {
 		const bucket = handoff;
@@ -2945,7 +2950,7 @@ const memo = {
 			issues: null
 		};
 		bucket.set(payload.value, entry);
-		open.push(entry);
+		open$1.push(entry);
 		return empty;
 	},
 	guard(inst) {
@@ -3011,10 +3016,10 @@ const memo = {
 					return payload;
 				}
 				handoff = bucket;
-				const depth = open.length;
+				const depth = open$1.length;
 				const result = base(payload, ctx);
 				handoff = void 0;
-				const entry = open.length > depth ? open.pop() : void 0;
+				const entry = open$1.length > depth ? open$1.pop() : void 0;
 				if (result instanceof Promise) return result.then((r) => {
 					if (entry) entry.issues = r.issues.length ? cloneIssues(r.issues) : NO_ISSUES;
 					return r;
@@ -5236,7 +5241,7 @@ const ZodObject = /*@__PURE__*/ $constructor("ZodObject", (inst, def) => {
 		return required(ZodNonOptional, this, args[0]);
 	}
 });
-function object(shape, params) {
+function object$1(shape, params) {
 	const def = {
 		type: "object",
 		shape: shape ?? {},
@@ -5277,7 +5282,7 @@ const ZodRecord = /*@__PURE__*/ $constructor("ZodRecord", (inst, def) => {
 	inst.keyType = def.keyType;
 	inst.valueType = def.valueType;
 });
-function record(keyType, valueType, params) {
+function record$1(keyType, valueType, params) {
 	if (!valueType || !valueType._zod) return new ZodRecord({
 		type: "record",
 		keyType: string(),
@@ -5506,7 +5511,7 @@ function superRefine(fn, params) {
 * matching standard `LANGFUSE_*` form so you can scope credentials to Codex
 * without disturbing other Langfuse tooling on the same machine.
 */
-const ConfigSchema = object({
+const ConfigSchema = object$1({
 	enabled: boolean(),
 	public_key: string().optional(),
 	secret_key: string().optional(),
@@ -5514,7 +5519,7 @@ const ConfigSchema = object({
 	environment: string().optional(),
 	user_id: string().optional(),
 	tags: array(string()).optional(),
-	metadata: record(string(), string()).optional(),
+	metadata: record$1(string(), string()).optional(),
 	skill_tags: boolean(),
 	trace_seed: string().optional(),
 	max_history_chars: number().int().nonnegative(),
@@ -5530,7 +5535,7 @@ const DEFAULTS = {
 	debug: false,
 	fail_on_error: false
 };
-const CodexAuthSchema = object({ tokens: object({ id_token: string().optional() }).optional() }).loose();
+const CodexAuthSchema = object$1({ tokens: object$1({ id_token: string().optional() }).optional() }).loose();
 function parseBoolean(value) {
 	if (typeof value === "boolean") return value;
 	if (typeof value !== "string") return void 0;
@@ -8756,10 +8761,10 @@ var HttpResponsePromise = class _HttpResponsePromise extends Promise {
 };
 var url_exports = {};
 __export(url_exports, {
-	join: () => join,
+	join: () => join$1,
 	toQueryString: () => toQueryString
 });
-function join(base, ...segments) {
+function join$1(base, ...segments) {
 	if (!base) return "";
 	if (segments.length === 0) return base;
 	if (base.includes("://")) {
@@ -23165,9 +23170,9 @@ var init_logging_response_handler = __esmMin((() => {
 function createOtlpExportDelegate(components, settings) {
 	return new OTLPExportDelegate(components.transport, components.serializer, createLoggingPartialSuccessResponseHandler(), components.promiseHandler, components.metrics, settings.timeout);
 }
-var import_src$7, OTLPExportDelegate;
+var import_src$8, OTLPExportDelegate;
 var init_otlp_export_delegate = __esmMin((() => {
-	import_src$7 = require_src$8();
+	import_src$8 = require_src$8();
 	init_types();
 	init_logging_response_handler();
 	init_esm$2();
@@ -23192,7 +23197,7 @@ var init_otlp_export_delegate = __esmMin((() => {
 			this._diagLogger.debug("items to be sent", internalRepresentation);
 			if (this._promiseQueue.hasReachedLimit()) {
 				resultCallback({
-					code: import_src$7.ExportResultCode.FAILED,
+					code: import_src$8.ExportResultCode.FAILED,
 					error: /* @__PURE__ */ new Error("Concurrent export limit reached")
 				});
 				return;
@@ -23200,7 +23205,7 @@ var init_otlp_export_delegate = __esmMin((() => {
 			const serializedRequest = this._serializer.serializeRequest(internalRepresentation);
 			if (serializedRequest == null) {
 				resultCallback({
-					code: import_src$7.ExportResultCode.FAILED,
+					code: import_src$8.ExportResultCode.FAILED,
 					error: /* @__PURE__ */ new Error("Nothing to send")
 				});
 				return;
@@ -23214,32 +23219,32 @@ var init_otlp_export_delegate = __esmMin((() => {
 					} catch (e) {
 						this._diagLogger.warn("Export succeeded but could not deserialize response - is the response specification compliant?", e, response.data);
 					}
-					resultCallback({ code: import_src$7.ExportResultCode.SUCCESS });
+					resultCallback({ code: import_src$8.ExportResultCode.SUCCESS });
 					return;
 				} else if (response.status === "failure" && response.error) {
 					finishExport(response.error);
 					resultCallback({
-						code: import_src$7.ExportResultCode.FAILED,
+						code: import_src$8.ExportResultCode.FAILED,
 						error: response.error
 					});
 					return;
 				} else if (response.status === "retryable") {
 					finishExport("export_max_retries");
 					resultCallback({
-						code: import_src$7.ExportResultCode.FAILED,
+						code: import_src$8.ExportResultCode.FAILED,
 						error: response.error ?? new OTLPExporterError("Export failed with retryable status")
 					});
 				} else {
 					finishExport("export_failed");
 					resultCallback({
-						code: import_src$7.ExportResultCode.FAILED,
+						code: import_src$8.ExportResultCode.FAILED,
 						error: new OTLPExporterError("Export failed with unknown error")
 					});
 				}
 			}, (reason) => {
 				finishExport(reason);
 				resultCallback({
-					code: import_src$7.ExportResultCode.FAILED,
+					code: import_src$8.ExportResultCode.FAILED,
 					error: reason
 				});
 			}));
@@ -23294,10 +23299,10 @@ var init_version = __esmMin((() => {
 
 //#endregion
 //#region ../../node_modules/.pnpm/@opentelemetry+otlp-exporter-base@0.222.0_@opentelemetry+api@1.9.1/node_modules/@opentelemetry/otlp-exporter-base/build/esm/ExporterMetrics.js
-var import_src$6, componentCounter, ExporterMetrics;
+var import_src$7, componentCounter, ExporterMetrics;
 var init_ExporterMetrics = __esmMin((() => {
 	init_esm$2();
-	import_src$6 = require_src$8();
+	import_src$7 = require_src$8();
 	init_semconv();
 	init_version();
 	componentCounter = /* @__PURE__ */ new Map();
@@ -23348,10 +23353,10 @@ var init_ExporterMetrics = __esmMin((() => {
 		}
 		startExport(request) {
 			const numItems = this.helper.countItems(request);
-			const startTime = (0, import_src$6.hrTime)();
+			const startTime = (0, import_src$7.hrTime)();
 			this.inflight.add(numItems, this.standardAttrs);
 			return (error) => {
-				const endTime = (0, import_src$6.hrTime)();
+				const endTime = (0, import_src$7.hrTime)();
 				this.inflight.add(-numItems, this.standardAttrs);
 				const exportedAttrs = error ? {
 					...this.standardAttrs,
@@ -23362,7 +23367,7 @@ var init_ExporterMetrics = __esmMin((() => {
 					...exportedAttrs,
 					...this.responseAttributesFromError(error)
 				};
-				const duration = (0, import_src$6.hrTimeToMilliseconds)((0, import_src$6.hrTimeDuration)(startTime, endTime)) / 1e3;
+				const duration = (0, import_src$7.hrTimeToMilliseconds)((0, import_src$7.hrTimeDuration)(startTime, endTime)) / 1e3;
 				this.duration.record(duration, durationAttrs);
 			};
 		}
@@ -31290,7 +31295,7 @@ var init_otlp_http_export_delegate = __esmMin((() => {
 //#endregion
 //#region ../../node_modules/.pnpm/@opentelemetry+otlp-exporter-base@0.222.0_@opentelemetry+api@1.9.1/node_modules/@opentelemetry/otlp-exporter-base/build/esm/configuration/shared-env-configuration.js
 function parseAndValidateTimeoutFromEnv(timeoutEnvVar) {
-	const envTimeout = (0, import_src$5.getNumberFromEnv)(timeoutEnvVar);
+	const envTimeout = (0, import_src$6.getNumberFromEnv)(timeoutEnvVar);
 	if (envTimeout != null) {
 		if (Number.isFinite(envTimeout) && envTimeout > 0) return envTimeout;
 		diag.warn(`Configuration: ${timeoutEnvVar} is invalid, expected number greater than 0 (actual: ${envTimeout})`);
@@ -31302,7 +31307,7 @@ function getTimeoutFromEnv(signalIdentifier) {
 	return specificTimeout ?? nonSpecificTimeout;
 }
 function parseAndValidateCompressionFromEnv(compressionEnvVar) {
-	const compression = (0, import_src$5.getStringFromEnv)(compressionEnvVar)?.trim();
+	const compression = (0, import_src$6.getStringFromEnv)(compressionEnvVar)?.trim();
 	if (compression == null || compression === "none" || compression === "gzip") return compression;
 	diag.warn(`Configuration: ${compressionEnvVar} is invalid, expected 'none' or 'gzip' (actual: '${compression}')`);
 }
@@ -31317,21 +31322,21 @@ function getSharedConfigurationFromEnvironment(signalIdentifier) {
 		compression: getCompressionFromEnv(signalIdentifier)
 	};
 }
-var import_src$5;
+var import_src$6;
 var init_shared_env_configuration = __esmMin((() => {
-	import_src$5 = require_src$8();
+	import_src$6 = require_src$8();
 	init_esm$2();
 }));
 
 //#endregion
 //#region ../../node_modules/.pnpm/@opentelemetry+otlp-exporter-base@0.222.0_@opentelemetry+api@1.9.1/node_modules/@opentelemetry/otlp-exporter-base/build/esm/configuration/otlp-node-http-env-configuration.js
 function getStaticHeadersFromEnv(signalIdentifier) {
-	const signalSpecificRawHeaders = (0, import_src$4.getStringFromEnv)(`OTEL_EXPORTER_OTLP_${signalIdentifier}_HEADERS`);
-	const nonSignalSpecificRawHeaders = (0, import_src$4.getStringFromEnv)("OTEL_EXPORTER_OTLP_HEADERS");
-	const signalSpecificHeaders = (0, import_src$4.parseKeyPairsIntoRecord)(signalSpecificRawHeaders);
-	const nonSignalSpecificHeaders = (0, import_src$4.parseKeyPairsIntoRecord)(nonSignalSpecificRawHeaders);
+	const signalSpecificRawHeaders = (0, import_src$5.getStringFromEnv)(`OTEL_EXPORTER_OTLP_${signalIdentifier}_HEADERS`);
+	const nonSignalSpecificRawHeaders = (0, import_src$5.getStringFromEnv)("OTEL_EXPORTER_OTLP_HEADERS");
+	const signalSpecificHeaders = (0, import_src$5.parseKeyPairsIntoRecord)(signalSpecificRawHeaders);
+	const nonSignalSpecificHeaders = (0, import_src$5.parseKeyPairsIntoRecord)(nonSignalSpecificRawHeaders);
 	if (Object.keys(signalSpecificHeaders).length === 0 && Object.keys(nonSignalSpecificHeaders).length === 0) return;
-	return Object.assign({}, (0, import_src$4.parseKeyPairsIntoRecord)(nonSignalSpecificRawHeaders), (0, import_src$4.parseKeyPairsIntoRecord)(signalSpecificRawHeaders));
+	return Object.assign({}, (0, import_src$5.parseKeyPairsIntoRecord)(nonSignalSpecificRawHeaders), (0, import_src$5.parseKeyPairsIntoRecord)(signalSpecificRawHeaders));
 }
 function appendRootPathToUrlIfNeeded(url) {
 	try {
@@ -31359,18 +31364,18 @@ function appendResourcePathToUrl(url, path) {
 	return url;
 }
 function getNonSpecificUrlFromEnv(signalResourcePath) {
-	const envUrl = (0, import_src$4.getStringFromEnv)("OTEL_EXPORTER_OTLP_ENDPOINT");
+	const envUrl = (0, import_src$5.getStringFromEnv)("OTEL_EXPORTER_OTLP_ENDPOINT");
 	if (envUrl === void 0) return;
 	return appendResourcePathToUrl(envUrl, signalResourcePath);
 }
 function getSpecificUrlFromEnv(signalIdentifier) {
-	const envUrl = (0, import_src$4.getStringFromEnv)(`OTEL_EXPORTER_OTLP_${signalIdentifier}_ENDPOINT`);
+	const envUrl = (0, import_src$5.getStringFromEnv)(`OTEL_EXPORTER_OTLP_${signalIdentifier}_ENDPOINT`);
 	if (envUrl === void 0) return;
 	return appendRootPathToUrlIfNeeded(envUrl);
 }
 function readFileFromEnv(signalSpecificEnvVar, nonSignalSpecificEnvVar, warningMessage) {
-	const signalSpecificPath = (0, import_src$4.getStringFromEnv)(signalSpecificEnvVar);
-	const nonSignalSpecificPath = (0, import_src$4.getStringFromEnv)(nonSignalSpecificEnvVar);
+	const signalSpecificPath = (0, import_src$5.getStringFromEnv)(signalSpecificEnvVar);
+	const nonSignalSpecificPath = (0, import_src$5.getStringFromEnv)(nonSignalSpecificEnvVar);
 	const filePath = signalSpecificPath ?? nonSignalSpecificPath;
 	if (filePath != null) try {
 		return fs.readFileSync(path.resolve(process.cwd(), filePath));
@@ -31408,9 +31413,9 @@ function getNodeHttpConfigurationFromEnvironment(signalIdentifier, signalResourc
 		})
 	};
 }
-var import_src$4;
+var import_src$5;
 var init_otlp_node_http_env_configuration = __esmMin((() => {
-	import_src$4 = require_src$8();
+	import_src$5 = require_src$8();
 	init_esm$2();
 	init_shared_env_configuration();
 	init_shared_configuration();
@@ -33435,8 +33440,8 @@ var require_index_shim = /* @__PURE__ */ __commonJSMin(((exports) => {
 
 //#endregion
 //#region ../../node_modules/.pnpm/@langfuse+otel@5.11.1_@opentelemetry+api@1.9.1_@opentelemetry+core@2.11.0_@opentelemetry+api@_arcuz4zgoea7lbavwww3dmooja/node_modules/@langfuse/otel/dist/index.mjs
-var import_src$2 = require_src$8();
-var import_src$3 = require_src$3();
+var import_src$3 = require_src$8();
+var import_src$4 = require_src$3();
 var import_index_shim = require_index_shim();
 var MediaService = class {
 	constructor(params) {
@@ -33694,7 +33699,7 @@ var LangfuseSpanProcessor = class {
 		const timeoutSeconds = (_i = params == null ? void 0 : params.timeout) != null ? _i : Number((_h = getEnv("LANGFUSE_TIMEOUT")) != null ? _h : 5);
 		const envMediaUploadEnabled = getEnv("LANGFUSE_MEDIA_UPLOAD_ENABLED");
 		const mediaUploadEnabled = (_j = params == null ? void 0 : params.mediaUploadEnabled) != null ? _j : envMediaUploadEnabled ? !["false", "0"].includes(envMediaUploadEnabled.toLowerCase()) : true;
-		const exporter = (_k = params == null ? void 0 : params.exporter) != null ? _k : new import_src$3.OTLPTraceExporter({
+		const exporter = (_k = params == null ? void 0 : params.exporter) != null ? _k : new import_src$4.OTLPTraceExporter({
 			url: `${baseUrl}/api/public/otel/v1/traces`,
 			headers: {
 				Authorization: `Basic ${authHeaderValue}`,
@@ -33842,9 +33847,9 @@ ${JSON.stringify({
 			spanId: span.spanContext().spanId,
 			parentSpanId: (_b = (_a = span.parentSpanContext) == null ? void 0 : _a.spanId) != null ? _b : null,
 			attributes: span.attributes,
-			startTime: new Date((0, import_src$2.hrTimeToMilliseconds)(span.startTime)),
-			endTime: new Date((0, import_src$2.hrTimeToMilliseconds)(span.endTime)),
-			durationMs: (0, import_src$2.hrTimeToMilliseconds)(span.duration),
+			startTime: new Date((0, import_src$3.hrTimeToMilliseconds)(span.startTime)),
+			endTime: new Date((0, import_src$3.hrTimeToMilliseconds)(span.endTime)),
+			durationMs: (0, import_src$3.hrTimeToMilliseconds)(span.duration),
 			kind: span.kind,
 			status: span.status,
 			resource: span.resource.attributes,
@@ -34845,8 +34850,9 @@ var require_src = /* @__PURE__ */ __commonJSMin(((exports) => {
 //#endregion
 //#region src/media-receipts.ts
 init_esm();
-var import_src = require_src$6();
-var import_src$1 = require_src();
+var import_src$1 = require_src$6();
+var import_src = require_src$4();
+var import_src$2 = require_src();
 /** One durable receipt per attachment, independent of the turn checkpoint. */
 var MediaReceiptLedger = class {
 	directory;
@@ -34912,6 +34918,628 @@ var MediaReceiptLedger = class {
 };
 
 //#endregion
+//#region src/attempt-journal.ts
+const keyPattern = /^[0-9a-f]{64}$/;
+const stages = [
+	"intent",
+	"sending",
+	"partial"
+];
+function code(error) {
+	return error?.code;
+}
+/** Caller owns the existing private directory; keys and bindings are opaque SHA-256 IDs. */
+var AttemptJournal = class {
+	directory;
+	constructor(directory) {
+		this.directory = directory;
+	}
+	async base(key, binding) {
+		if (!keyPattern.test(key) || !keyPattern.test(binding)) throw new Error("invalid journal key or binding");
+		const stat = await lstat(this.directory);
+		if (!stat.isDirectory() || (stat.mode & 63) !== 0 || stat.uid !== process.getuid?.()) throw new Error("journal requires a private owned directory");
+		return join(this.directory, key);
+	}
+	async syncDirectory() {
+		const dir = await open(this.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+		try {
+			await dir.sync();
+		} finally {
+			await dir.close();
+		}
+	}
+	async get(base, binding, stage) {
+		let file;
+		try {
+			file = await open(base + "." + stage, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		} catch (error) {
+			if (code(error) === "ENOENT") return false;
+			throw error;
+		}
+		try {
+			const info = await file.stat();
+			if (!info.isFile() || info.size > 1024 || (info.mode & 63) !== 0 || info.uid !== process.getuid?.()) throw new Error("unsafe attempt journal record");
+			const v = JSON.parse(await file.readFile("utf8"));
+			if (v.version !== 1 || v.binding !== binding || v.stage !== stage) throw new Error("attempt journal binding mismatch");
+			return true;
+		} finally {
+			await file.close();
+		}
+	}
+	async put(base, binding, stage) {
+		const destination = base + "." + stage;
+		const temporary = destination + "." + randomBytes(8).toString("hex") + ".tmp";
+		const file = await open(temporary, "wx", 384);
+		try {
+			try {
+				await file.writeFile(JSON.stringify({
+					version: 1,
+					binding,
+					stage
+				}));
+				await file.sync();
+			} finally {
+				await file.close();
+			}
+			try {
+				await link(temporary, destination);
+			} catch (error) {
+				if (code(error) !== "EEXIST" || !await this.get(base, binding, stage)) throw error;
+				return false;
+			}
+			await this.syncDirectory();
+			return true;
+		} finally {
+			await unlink(temporary);
+		}
+	}
+	/** Bind a batch without authorizing transport. Reopening this alone is safe. */
+	async reserve(key, binding) {
+		const base = await this.base(key, binding);
+		await this.put(base, binding, "intent");
+	}
+	/** Exactly one process can cross the durable submission barrier for a key. */
+	async claimSubmission(key, binding) {
+		const base = await this.base(key, binding);
+		if (!await this.get(base, binding, "intent")) throw new Error("missing attempt intent");
+		await this.syncDirectory();
+		return this.put(base, binding, "sending");
+	}
+	async recordPartial(key, binding) {
+		const base = await this.base(key, binding);
+		if (!await this.get(base, binding, "sending")) throw new Error("missing submission barrier");
+		await this.put(base, binding, "partial");
+	}
+	/** Observational only; callers still must claimSubmission before doing I/O. */
+	async read(key, binding) {
+		const base = await this.base(key, binding);
+		const present = /* @__PURE__ */ new Set();
+		for (const stage of [...stages].reverse()) if (await this.get(base, binding, stage)) present.add(stage);
+		if (present.has("partial") && !present.has("sending") || present.has("sending") && !present.has("intent")) throw new Error("missing attempt journal predecessor");
+		if (present.has("partial")) return "accepted-incomplete";
+		if (present.has("sending")) return "submission-uncertain";
+		if (present.has("intent")) return "never-submitted";
+		return "missing";
+	}
+};
+
+//#endregion
+//#region src/langfuse-observation-reader.ts
+const BUDGET_MS = 3500;
+const MAX_OBSERVATIONS = 64;
+const MAX_PARALLEL = 4;
+var RootHostEvidenceError = class extends Error {
+	code;
+	constructor(code) {
+		super(code);
+		this.code = code;
+	}
+};
+var ReadbackHttpError = class extends Error {
+	httpStatus;
+	constructor(httpStatus) {
+		super("Bounded Langfuse readback unavailable");
+		this.httpStatus = httpStatus;
+	}
+};
+function record(data) {
+	if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid readback");
+	return data;
+}
+function verifiedOrigin(authority) {
+	const url = new URL(authority.baseUrl);
+	if (url.protocol !== "https:" || url.origin !== authority.trust.origin || url.pathname !== "/" || url.username || url.password || url.search || url.hash || !authority.publicKey || !authority.secretKey || !/^[a-zA-Z0-9_-]{1,128}$/.test(authority.project) || !/^[a-f0-9]{64}$/.test(authority.trust.caSha256) || createHash("sha256").update(authority.trust.caPem).digest("hex") !== authority.trust.caSha256) throw new Error("Unverified readback authority");
+	return url;
+}
+/** Stateless, independently authenticated read-only HTTPS. No fallback, redirects,
+* retries, ingestion callbacks, local record capture, or access discovery. */
+function createLangfuseObservationReader(authority) {
+	const url = verifiedOrigin(authority);
+	const expectedHost = authority.expectedRootHost;
+	if (expectedHost !== void 0 && !/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(expectedHost)) throw new Error("invalid approved root host");
+	const auth = "Basic " + Buffer.from(authority.publicKey + ":" + authority.secretKey).toString("base64");
+	const get = (path, maximum, signal) => new Promise((resolve, reject) => {
+		const failed = () => reject(/* @__PURE__ */ new Error("Bounded Langfuse readback unavailable"));
+		const req = request$1(new URL(path, url), {
+			method: "GET",
+			headers: {
+				Authorization: auth,
+				Accept: "application/json",
+				"Accept-Encoding": "identity"
+			},
+			ca: authority.trust.caPem,
+			rejectUnauthorized: true,
+			signal
+		}, (res) => {
+			if (res.statusCode !== 200 || !res.headers["content-type"]?.startsWith("application/json") || ![void 0, "identity"].includes(res.headers["content-encoding"])) {
+				res.destroy();
+				reject(new ReadbackHttpError(res.statusCode ?? 0));
+				return;
+			}
+			let size = 0;
+			const chunks = [];
+			res.on("data", (chunk) => {
+				size += chunk.length;
+				if (size > maximum) {
+					res.destroy();
+					failed();
+				} else chunks.push(chunk);
+			});
+			res.on("end", () => {
+				try {
+					const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+					resolve(record(JSON.parse(body)));
+				} catch {
+					failed();
+				}
+			});
+			res.on("aborted", failed);
+			res.on("error", failed);
+		});
+		req.on("error", failed);
+		req.end();
+	});
+	async function verifyProject(signal) {
+		const metadata = await get("/api/public/projects", 16384, signal);
+		if (!Array.isArray(metadata.data) || metadata.data.length !== 1 || record(metadata.data[0]).id !== authority.project) throw new Error("Readback project authority does not match");
+	}
+	const read = async (binding) => {
+		if (binding.project !== authority.project || !/^[a-f0-9]{64}$/.test(binding.batchId) || !binding.identities.length || binding.identities.length > MAX_OBSERVATIONS || new Set(binding.identities).size !== binding.identities.length) throw new Error("Invalid readback binding");
+		const nativeRoots = new Set(binding.nativeRoots ?? []);
+		if (expectedHost && (nativeRoots.size !== (binding.nativeRoots ?? []).length || [...nativeRoots].some((id) => !binding.identities.includes(id)))) throw new RootHostEvidenceError("host-evidence-ambiguous");
+		const confirmedRoots = [];
+		const jobs = binding.identities.map((identity) => {
+			const id = /^([0-9a-f]{32}):([0-9a-f]{16})$/.exec(identity);
+			const ms = binding.startMillisById[identity];
+			if (!id || !/[1-9a-f]/.test(id[1]) || !/[1-9a-f]/.test(id[2]) || !Number.isSafeInteger(ms) || ms < 9466848e5 || ms >= 41024448e5) throw new Error("Missing exact readback observation time or ID");
+			const from = (/* @__PURE__ */ new Date(ms - 1e3)).toISOString();
+			const to = new Date(ms + 1e3).toISOString();
+			const search = new URLSearchParams({
+				traceId: id[1],
+				fields: "core",
+				limit: "2",
+				fromStartTime: from,
+				toStartTime: to,
+				filter: JSON.stringify([{
+					type: "string",
+					column: "id",
+					operator: "=",
+					value: id[2]
+				}])
+			});
+			return {
+				identity,
+				trace: id[1],
+				span: id[2],
+				from,
+				to,
+				search
+			};
+		});
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), BUDGET_MS);
+		try {
+			await verifyProject(controller.signal);
+			const stored = [];
+			let next = 0;
+			await Promise.all(Array.from({ length: Math.min(jobs.length, MAX_PARALLEL) }, async () => {
+				while (next < jobs.length && !controller.signal.aborted) {
+					const item = jobs[next++];
+					const filter = [{
+						type: "string",
+						column: "id",
+						operator: "=",
+						value: item.span
+					}];
+					const root = expectedHost !== void 0 && nativeRoots.has(item.identity);
+					const lookup = async (host) => {
+						const search = new URLSearchParams(item.search);
+						if (host !== void 0) search.set("filter", JSON.stringify([...filter, {
+							type: "stringObject",
+							column: "metadata",
+							key: "codex.host",
+							operator: "=",
+							value: host
+						}]));
+						try {
+							const response = await get("/api/public/v2/observations?" + search, 4096, controller.signal);
+							const rows = response.data;
+							const metadata = record(response.meta);
+							if (!Array.isArray(rows) || rows.length > 1 || metadata.cursor !== void 0 && metadata.cursor !== null) throw new Error("Unbounded readback response");
+							if (!rows.length) return false;
+							const row = record(rows[0]);
+							if (row.traceId !== item.trace || row.id !== item.span || Object.hasOwn(row, "projectId") && row.projectId !== authority.project || root && (!Object.hasOwn(row, "parentObservationId") || ![null, ""].includes(row.parentObservationId)) || [
+								"input",
+								"output",
+								"metadata",
+								"prompt",
+								"completion"
+							].some((k) => Object.hasOwn(row, k)) || Object.hasOwn(row, "startTime") && (typeof row.startTime !== "string" || !Number.isFinite(Date.parse(row.startTime)) || Date.parse(row.startTime) < Date.parse(item.from) || Date.parse(row.startTime) >= Date.parse(item.to))) throw new Error("Readback observation scope does not match");
+							return true;
+						} catch (error) {
+							if (root && host !== void 0 && error instanceof ReadbackHttpError && [400, 422].includes(error.httpStatus)) throw new RootHostEvidenceError("host-predicate-unsupported");
+							if (root) throw new RootHostEvidenceError("host-evidence-ambiguous");
+							throw error;
+						}
+					};
+					if (!await lookup()) continue;
+					if (root) {
+						if (await lookup("_codex_no_host_" + binding.batchId)) throw new RootHostEvidenceError("host-predicate-unsupported");
+						if (!await lookup(expectedHost)) throw new RootHostEvidenceError("host-not-confirmed");
+						confirmedRoots.push(item.identity);
+					}
+					stored.push(item.identity);
+				}
+			}));
+			if (controller.signal.aborted) throw new Error("Readback deadline exceeded");
+			return {
+				source: "independent-storage",
+				project: binding.project,
+				batchId: binding.batchId,
+				identities: Object.freeze(stored.sort()),
+				...expectedHost ? { hostConfirmedRoots: Object.freeze(confirmedRoots.sort()) } : {}
+			};
+		} finally {
+			clearTimeout(timer);
+			controller.abort();
+		}
+	};
+	return Object.assign(read, { verifyAuthority: () => verifyProject(AbortSignal.timeout(BUDGET_MS)) });
+}
+
+//#endregion
+//#region src/otlp-json-attempt.ts
+const UNKNOWN = { kind: "unknown" };
+const JSON_LIMIT = 65536;
+const REQUEST_LIMIT$1 = 16777216;
+function object(value) {
+	if (value !== null && typeof value === "object" && !Array.isArray(value)) return value;
+}
+function parseOtlpJsonAck(response, sent) {
+	if (!Number.isSafeInteger(sent) || sent < 1) throw new Error("invalid span count");
+	if (response.status !== 200) return response.status === 400 ? { kind: "rejected" } : UNKNOWN;
+	if (response.contentType?.split(";", 1)[0].trim().toLowerCase() !== "application/json" || Buffer.byteLength(response.body) > JSON_LIMIT) return UNKNOWN;
+	try {
+		const top = object(JSON.parse(response.body));
+		if (!top || Object.keys(top).some((key) => key !== "partialSuccess")) return UNKNOWN;
+		if (!Object.hasOwn(top, "partialSuccess")) return {
+			kind: "acknowledged",
+			rejected: 0,
+			warned: false
+		};
+		const partial = object(top.partialSuccess);
+		if (!partial || Object.keys(partial).some((key) => key !== "rejectedSpans" && key !== "errorMessage")) return UNKNOWN;
+		const raw = partial.rejectedSpans ?? (Object.hasOwn(partial, "rejectedSpans") ? NaN : 0);
+		const rejected = typeof raw === "string" && /^(0|[1-9][0-9]{0,15})$/.test(raw) ? Number(raw) : raw;
+		if (typeof rejected !== "number" || !Number.isSafeInteger(rejected) || rejected < 0 || rejected > sent || Object.hasOwn(partial, "errorMessage") && typeof partial.errorMessage !== "string") return UNKNOWN;
+		return {
+			kind: "acknowledged",
+			rejected,
+			warned: typeof partial.errorMessage === "string" && partial.errorMessage.length > 0
+		};
+	} catch {
+		return UNKNOWN;
+	}
+}
+function digest$1(value) {
+	return createHash("sha256").update(value).digest("hex");
+}
+function validId(value, len) {
+	return typeof value === "string" && value.length === len && /^[0-9a-f]+$/.test(value) && /[1-9a-f]/.test(value);
+}
+function bindOtlpJson(project, attempt, ordinal, payload) {
+	if (!project || !attempt || !Number.isSafeInteger(ordinal) || ordinal < 0 || Buffer.byteLength(payload) > REQUEST_LIMIT$1) throw new Error("invalid OTLP batch binding");
+	const identities = /* @__PURE__ */ new Set();
+	const nativeRoots = [];
+	const startMillisById = {};
+	const root = object(JSON.parse(payload));
+	if (!Array.isArray(root?.resourceSpans)) throw new Error("invalid OTLP trace body");
+	for (const resource of root.resourceSpans) {
+		if (!Array.isArray(resource?.scopeSpans)) throw new Error("invalid OTLP resource spans");
+		for (const scope of resource.scopeSpans) {
+			if (!Array.isArray(scope?.spans)) throw new Error("invalid OTLP scope spans");
+			for (const span of scope.spans) {
+				if (!validId(span?.traceId, 32) || !validId(span?.spanId, 16)) throw new Error("invalid OTLP span identity");
+				const id = span.traceId + ":" + span.spanId;
+				if (identities.has(id)) throw new Error("duplicate OTLP span identity");
+				identities.add(id);
+				if (span.parentSpanId == null || span.parentSpanId === "") nativeRoots.push(id);
+				const nanos = span.startTimeUnixNano;
+				if (typeof nanos === "string" && /^[0-9]{18,20}$/.test(nanos)) {
+					const ms = Number(BigInt(nanos) / 1000000n);
+					if (ms >= 9466848e5 && ms < 41024448e5) startMillisById[id] = ms;
+				}
+			}
+		}
+	}
+	if (!identities.size) throw new Error("empty OTLP export batch");
+	const spans = Object.freeze([...identities].sort());
+	const key = digest$1(JSON.stringify([
+		project,
+		attempt,
+		ordinal
+	]));
+	const binding = digest$1(JSON.stringify([
+		key,
+		digest$1(payload),
+		spans
+	]));
+	return Object.freeze({
+		key,
+		binding,
+		payload,
+		spans,
+		nativeRoots: Object.freeze(nativeRoots.sort()),
+		startMillisById: Object.freeze(startMillisById)
+	});
+}
+/** Forward an immutable string once with a caller-supplied, nonretrying sender.
+* The dispatch owner must supply an exact-route sender that neither retries nor
+* follows redirects, and must establish that its receiver/project is authorized.
+* This function knows nothing about endpoints, auth, gzip, or live admission.
+*/
+async function submitBoundOtlpJson(journal, project, attempt, ordinal, payload, forwardOnce, checkEligibility) {
+	const batch = bindOtlpJson(project, attempt, ordinal, payload);
+	if (checkEligibility) await checkEligibility();
+	await journal.reserve(batch.key, batch.binding);
+	if (checkEligibility) await checkEligibility();
+	if (!await journal.claimSubmission(batch.key, batch.binding)) return { kind: "held" };
+	let result;
+	try {
+		if (checkEligibility) await checkEligibility();
+		result = parseOtlpJsonAck(await forwardOnce(batch.payload), batch.spans.length);
+	} catch {
+		return UNKNOWN;
+	}
+	if (result.kind === "acknowledged" && result.rejected > 0) await journal.recordPartial(batch.key, batch.binding);
+	return result;
+}
+
+//#endregion
+//#region src/journal-span-exporter.ts
+const REQUEST_LIMIT = 16777216;
+const RESPONSE_LIMIT = 65536;
+const TIMEOUT_MS = 15e3;
+function digest(value) {
+	return createHash("sha256").update(value).digest("hex");
+}
+function makeSender(config, project) {
+	const separate = config.traceRoute;
+	let tls = {};
+	if (separate) {
+		const origin = new URL(separate.origin);
+		if (origin.protocol !== "https:" || origin.origin !== separate.origin || origin.origin === new URL(config.baseUrl).origin || separate.project !== project || digest(separate.caPem) !== separate.caSha256 || createHash("sha256").update(new X509Certificate(separate.clientCertificatePem).raw).digest("hex") !== separate.clientCertificateSha256 || !separate.clientPrivateKey) throw new Error("unverified separate trace route");
+		tls = {
+			ca: separate.caPem,
+			cert: separate.clientCertificatePem,
+			key: separate.clientPrivateKey,
+			minVersion: "TLSv1.3",
+			maxVersion: "TLSv1.3",
+			rejectUnauthorized: true
+		};
+	}
+	const url = new URL((separate?.origin ?? config.baseUrl).replace(/\/$/, "") + "/api/public/otel/v1/traces");
+	if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || !url.pathname.endsWith("/api/public/otel/v1/traces") || !config.publicKey || !config.secretKey) throw new Error("invalid OTLP receiver binding");
+	const auth = Buffer.from(config.publicKey + ":" + config.secretKey).toString("base64");
+	return (payload) => {
+		const compressed = gzipSync(payload);
+		return new Promise((resolve, reject) => {
+			const req = (url.protocol === "https:" ? request$1 : request)(url, {
+				...tls,
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"Content-Encoding": "gzip",
+					"Content-Length": compressed.length,
+					Authorization: "Basic " + auth,
+					"x-langfuse-ingestion-version": "4",
+					"User-Agent": "OTel-OTLP-Exporter-JavaScript/0.222.0"
+				}
+			}, (res) => {
+				const chunks = [];
+				let size = 0;
+				res.on("data", (chunk) => {
+					size += chunk.length;
+					if (size > RESPONSE_LIMIT) {
+						res.destroy(/* @__PURE__ */ new Error("OTLP response exceeded bound"));
+						return;
+					}
+					chunks.push(chunk);
+				});
+				res.on("end", () => {
+					clearTimeout(timer);
+					try {
+						const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+						resolve({
+							status: res.statusCode ?? 0,
+							contentType: res.headers["content-type"],
+							body
+						});
+					} catch {
+						reject(/* @__PURE__ */ new Error("invalid OTLP response encoding"));
+					}
+				});
+				res.on("error", () => {
+					clearTimeout(timer);
+					reject(/* @__PURE__ */ new Error("OTLP response unavailable"));
+				});
+			});
+			const timer = setTimeout(() => req.destroy(/* @__PURE__ */ new Error("OTLP response timed out")), TIMEOUT_MS);
+			req.on("error", () => {
+				clearTimeout(timer);
+				reject(/* @__PURE__ */ new Error("OTLP transport unavailable"));
+			});
+			req.end(compressed);
+		});
+	};
+}
+/** Structurally implements the public SpanExporter seam.
+* Explicit construction opts in. The caller must supply a pinned OTLP JSON
+* serializer and a stable authorized receiver/project scope. Every outcome
+* remains non-success to the SDK callback unless an injected independent
+* storage reader proves that exact submitted batch. No reader is built in.
+*/
+var JournalSpanExporter = class {
+	serializer;
+	journal;
+	project;
+	observe;
+	readback;
+	requireTurnCheckpoint;
+	requireRootHost;
+	checkEligibility;
+	pending = Promise.resolve();
+	closed = false;
+	unverified = false;
+	verifiedBatches = 0;
+	verifiedRoots = /* @__PURE__ */ new Set();
+	hostFailure;
+	sender;
+	verifyTraceAuthority;
+	authorized = false;
+	constructor(serializer, journal, project, receiver, observe, readback, requireTurnCheckpoint = false, requireRootHost = false, checkEligibility) {
+		this.serializer = serializer;
+		this.journal = journal;
+		this.project = project;
+		this.observe = observe;
+		this.readback = readback;
+		this.requireTurnCheckpoint = requireTurnCheckpoint;
+		this.requireRootHost = requireRootHost;
+		this.checkEligibility = checkEligibility;
+		if (!project || receiver.traceRoute && !receiver.verifyTraceAuthority) throw new Error("missing OTLP project binding");
+		this.verifyTraceAuthority = receiver.verifyTraceAuthority;
+		this.sender = makeSender(receiver, project);
+	}
+	export(spans, callback) {
+		if (this.closed) {
+			callback({
+				code: 1,
+				error: /* @__PURE__ */ new Error("OTLP exporter is closed")
+			});
+			return;
+		}
+		const work = async () => {
+			let verified = false;
+			try {
+				if (this.checkEligibility) await this.checkEligibility();
+				if (this.verifyTraceAuthority && !this.authorized) {
+					await this.verifyTraceAuthority();
+					this.authorized = true;
+				}
+				const serialized = this.serializer.serializeRequest(spans);
+				if (!serialized?.byteLength || serialized.byteLength > REQUEST_LIMIT) throw new Error("invalid serialized OTLP batch");
+				const payload = new TextDecoder("utf-8", {
+					fatal: true,
+					ignoreBOM: true
+				}).decode(serialized);
+				const identities = bindOtlpJson(this.project, "opaque-span-set", 0, payload).spans;
+				const batchId = digest(JSON.stringify(["batch", identities]));
+				const bound = bindOtlpJson(this.project, batchId, 0, payload);
+				for (const identity of identities) {
+					const key = digest(JSON.stringify([
+						"span",
+						this.project,
+						identity
+					]));
+					const binding = digest(JSON.stringify(["span", key]));
+					if (this.checkEligibility) await this.checkEligibility();
+					await this.journal.reserve(key, binding);
+					if (this.checkEligibility) await this.checkEligibility();
+					if (!await this.journal.claimSubmission(key, binding)) {
+						this.observe({ kind: "held" });
+						if (this.readback) try {
+							const status = await this.journal.read(bound.key, bound.binding);
+							if (status === "submission-uncertain" || status === "accepted-incomplete") verified = await this.verifyStored(batchId, identities, bound.startMillisById, bound.nativeRoots);
+						} catch (error) {
+							if (error instanceof RootHostEvidenceError) this.hostFailure = error;
+						}
+						return;
+					}
+				}
+				const outcome = await submitBoundOtlpJson(this.journal, this.project, batchId, 0, payload, this.sender, this.checkEligibility);
+				this.observe(outcome);
+				if (outcome.kind === "acknowledged" || outcome.kind === "unknown") verified = await this.verifyStored(batchId, identities, bound.startMillisById, bound.nativeRoots);
+			} catch (error) {
+				if (error instanceof RootHostEvidenceError) this.hostFailure = error;
+				this.observe({ kind: "unknown" });
+			} finally {
+				this.unverified ||= !verified;
+				if (verified) this.verifiedBatches++;
+				callback(verified || this.requireTurnCheckpoint ? { code: 0 } : {
+					code: 1,
+					error: /* @__PURE__ */ new Error("OTLP storage is not independently verified")
+				});
+			}
+		};
+		this.pending = this.pending.then(work, work);
+	}
+	async verifyStored(batchId, identities, startMillisById, nativeRoots) {
+		if (!this.readback) return false;
+		let timer;
+		try {
+			const evidence = await Promise.race([this.readback(Object.freeze({
+				project: this.project,
+				batchId,
+				identities,
+				startMillisById,
+				nativeRoots
+			})), new Promise((_, reject) => {
+				timer = setTimeout(() => reject(/* @__PURE__ */ new Error("OTLP readback timed out")), 4e3);
+			})]);
+			if (evidence.source !== "independent-storage" || evidence.project !== this.project || evidence.batchId !== batchId || evidence.identities.length !== identities.length) return false;
+			const actual = new Set(evidence.identities);
+			if (!identities.every((expected) => actual.has(expected))) return false;
+			if (this.requireRootHost) {
+				const confirmed = new Set(evidence.hostConfirmedRoots ?? []);
+				if (confirmed.size !== nativeRoots.length || nativeRoots.some((id) => !confirmed.has(id))) {
+					this.hostFailure = new RootHostEvidenceError("host-evidence-ambiguous");
+					return false;
+				}
+				for (const id of confirmed) this.verifiedRoots.add(id);
+			}
+			return true;
+		} finally {
+			if (timer !== void 0) clearTimeout(timer);
+		}
+	}
+	async verifiedTurnCheckpoint() {
+		await this.pending;
+		if (this.hostFailure) throw this.hostFailure;
+		if (this.unverified || !this.verifiedBatches) throw new Error("OTLP turn storage is not independently verified");
+		if (this.requireRootHost && this.verifiedRoots.size !== 1) throw new RootHostEvidenceError("host-evidence-ambiguous");
+		this.verifiedBatches = 0;
+		this.verifiedRoots.clear();
+	}
+	forceFlush() {
+		return this.pending;
+	}
+	async shutdown() {
+		this.closed = true;
+		await this.pending;
+	}
+};
+
+//#endregion
 //#region src/instrumentation.ts
 const TRACE_ID_HEX_CHARS = 32;
 const SPAN_ID_HEX_CHARS = 16;
@@ -34948,7 +35576,7 @@ var SerialExporter = class {
 				});
 			} catch (error) {
 				callback({
-					code: import_src$2.ExportResultCode.FAILED,
+					code: import_src$3.ExportResultCode.FAILED,
 					error
 				});
 				resolve();
@@ -34965,7 +35593,7 @@ var SerialExporter = class {
 		await this.delegate.shutdown();
 	}
 };
-function trackMediaFailures(spanProcessor, ledger) {
+function trackMediaFailures(spanProcessor, ledger, gate) {
 	const service = spanProcessor.mediaService;
 	const failures = [];
 	service.handleUpload = async (args) => {
@@ -34982,8 +35610,10 @@ function trackMediaFailures(spanProcessor, ledger) {
 			...error === void 0 ? {} : { error: error instanceof Error ? error.message : String(error) }
 		});
 		try {
+			if (gate) await gate.check();
 			mediaId = await args.media.getId() ?? mediaId;
 			sha256 = await args.media.getSha256Hash() ?? null;
+			if (gate) await gate.check();
 			await uploadMedia({
 				...args,
 				apiClient: service.apiClient,
@@ -34992,7 +35622,7 @@ function trackMediaFailures(spanProcessor, ledger) {
 			await ledger?.record(receipt("uploaded"));
 		} catch (error) {
 			failures.push(error);
-			await ledger?.record(receipt("failed", error));
+			if (!gate?.holdReason()) await ledger?.record(receipt("failed", error));
 			throw error;
 		}
 	};
@@ -35002,7 +35632,7 @@ function trackMediaFailures(spanProcessor, ledger) {
 	};
 }
 function buildResource() {
-	return (0, import_src.defaultResource)().merge((0, import_src.resourceFromAttributes)({ "service.name": DEFAULT_SERVICE_NAME })).merge((0, import_src.detectResources)({ detectors: [import_src.envDetector] }));
+	return (0, import_src$1.defaultResource)().merge((0, import_src$1.resourceFromAttributes)({ "service.name": DEFAULT_SERVICE_NAME })).merge((0, import_src$1.detectResources)({ detectors: [import_src$1.envDetector] }));
 }
 /**
 * Configure an isolated OpenTelemetry tracer provider wired to Langfuse.
@@ -35018,9 +35648,26 @@ function buildResource() {
 * between turns keeps a backlog of pending turns from piling up in memory.
 * `shutdown()` below calls `forceFlush()` before the process exits.
 */
-function setupInstrumentation(config, rolloutFile) {
+function setupInstrumentation(config, rolloutFile, approved, gate) {
+	const monitorReader = approved?.monitorTrust ? createLangfuseObservationReader({
+		baseUrl: config.base_url,
+		publicKey: config.public_key,
+		secretKey: config.secret_key,
+		project: approved.project,
+		expectedRootHost: approved.expectedRootHost,
+		trust: approved.monitorTrust
+	}) : void 0;
+	if ((approved?.traceRoute || approved?.expectedRootHost !== void 0) && !monitorReader) throw new Error("separate trace route requires the approved monitor authority");
+	const approvedReader = monitorReader ?? approved?.readback;
+	const verifiedExporter = approved ? new JournalSpanExporter(import_src.JsonTraceSerializer, new AttemptJournal(approved.journalDirectory), approved.project, {
+		baseUrl: config.base_url,
+		publicKey: config.public_key,
+		secretKey: config.secret_key,
+		traceRoute: approved.traceRoute,
+		verifyTraceAuthority: approved.traceRoute ? monitorReader?.verifyAuthority : void 0
+	}, () => {}, approvedReader, true, approved.expectedRootHost !== void 0, gate?.check) : void 0;
 	const auth = Buffer.from(`${config.public_key}:${config.secret_key}`).toString("base64");
-	const exporter = new SerialExporter(new import_src$3.OTLPTraceExporter({
+	const exporter = new SerialExporter(verifiedExporter ?? new import_src$4.OTLPTraceExporter({
 		url: `${config.base_url.replace(/\/$/, "")}/api/public/otel/v1/traces`,
 		headers: {
 			Authorization: `Basic ${auth}`,
@@ -35039,8 +35686,8 @@ function setupInstrumentation(config, rolloutFile) {
 		flushAt: 64,
 		shouldExportSpan: () => true
 	});
-	const checkMedia = trackMediaFailures(spanProcessor, rolloutFile ? new MediaReceiptLedger(rolloutFile) : void 0);
-	const provider = new import_src$1.NodeTracerProvider({
+	const checkMedia = trackMediaFailures(spanProcessor, rolloutFile ? new MediaReceiptLedger(rolloutFile) : void 0, gate);
+	const provider = new import_src$2.NodeTracerProvider({
 		resource: buildResource(),
 		spanProcessors: [spanProcessor],
 		idGenerator: {
@@ -35051,6 +35698,7 @@ function setupInstrumentation(config, rolloutFile) {
 	provider.register();
 	setLangfuseTracerProvider(provider);
 	return {
+		...verifiedExporter ? { verifiedTurnCheckpoint: () => verifiedExporter.verifiedTurnCheckpoint() } : {},
 		flush: async () => {
 			await spanProcessor.forceFlush();
 			checkMedia();
@@ -35143,6 +35791,79 @@ function readExternalParentSpanContext(env, failOnError) {
 	const spanId = readEnv(env, EXTERNAL_PARENT_SPAN_ID_ENV_VAR);
 	if (traceId === void 0 && spanId === void 0) return void 0;
 	return parseTraceparent(`00-${traceId}-${spanId}-01`) ?? reject(`${"LANGFUSE_CODEX_PARENT_TRACE_ID"} and ${"LANGFUSE_CODEX_PARENT_SPAN_ID"} must both be set to valid non-zero hex ids (32 and 16 characters)`, failOnError);
+}
+
+//#endregion
+//#region src/session-eligibility.ts
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const validNanos = (value) => typeof value === "bigint" && value > 0n && value < 2n ** 63n;
+var SessionEligibilityError = class extends Error {
+	code;
+	constructor(code) {
+		super("conversation eligibility held: " + code);
+		this.code = code;
+	}
+};
+function hold(code) {
+	throw new SessionEligibilityError(code);
+}
+async function bindSessionEligibility(policy, input) {
+	const { session_id: sessionId, transcript_path: transcriptPath } = input;
+	if (typeof sessionId !== "string" || !UUID.test(sessionId) || typeof transcriptPath !== "string" || !transcriptPath.startsWith("/") || transcriptPath.includes("\0")) hold("session-ineligible");
+	const query = Object.freeze({
+		sessionId,
+		transcriptPath
+	});
+	if (typeof policy.readCurrent !== "function") hold("policy-unavailable");
+	const read = policy.readCurrent.bind(policy);
+	let cutoff;
+	let prior;
+	let failure;
+	let earliestLoadedTurn;
+	const check = async () => {
+		if (failure) throw failure;
+		try {
+			const snapshot = await Promise.resolve().then(() => read(query)).catch(() => hold("policy-unavailable"));
+			if (!snapshot || !Array.isArray(snapshot.denied) || snapshot.denied.some((value) => typeof value !== "string" || !UUID.test(value)) || !snapshot.enrolled || Array.isArray(snapshot.enrolled) || typeof snapshot.enrolled !== "object" || Object.entries(snapshot.enrolled).some(([id, value]) => !UUID.test(id) || !validNanos(value))) hold("policy-invalid");
+			if (snapshot.denied.includes(sessionId)) hold("session-denied");
+			if (!Object.hasOwn(snapshot.enrolled, sessionId)) hold("session-unenrolled");
+			const identity = snapshot.identity;
+			if (!identity || identity.lineage !== "verified-original-unforked") hold("lineage-unresolved");
+			if (identity.sessionId !== sessionId || identity.transcriptPath !== transcriptPath || typeof identity.headerSha256 !== "string" || !SHA256.test(identity.headerSha256) || !validNanos(identity.originalStartUnixNano)) hold("identity-mismatch");
+			if (prior && (prior.headerSha256 !== identity.headerSha256 || prior.originalStartUnixNano !== identity.originalStartUnixNano)) hold("identity-mismatch");
+			cutoff = snapshot.enrolled[sessionId];
+			if (identity.originalStartUnixNano < cutoff || earliestLoadedTurn !== void 0 && earliestLoadedTurn < cutoff) hold("original-start-before-cutoff");
+			prior = {
+				headerSha256: identity.headerSha256,
+				originalStartUnixNano: identity.originalStartUnixNano
+			};
+		} catch (error) {
+			failure ??= error instanceof SessionEligibilityError ? error : new SessionEligibilityError("policy-invalid");
+			throw failure;
+		}
+	};
+	await check();
+	return {
+		check,
+		holdReason: () => failure,
+		validateLoaded: (header, headerSha256) => {
+			const payload = header?.payload;
+			if (header?.type !== "session_meta" || !payload || !("id" in payload) || payload.id !== sessionId || headerSha256 !== prior?.headerSha256) hold("identity-mismatch");
+			if ([
+				"forked_from_id",
+				"forked_from",
+				"parent_thread_id",
+				"subagent_history_start_ordinal"
+			].some((key) => payload[key] != null) || "thread_source" in payload && payload.thread_source === "subagent" || "history_mode" in payload && payload.history_mode === "paginated") hold("lineage-unresolved");
+		},
+		validateTurnStart: (millis) => {
+			if (!Number.isSafeInteger(millis) || millis <= 0) hold("identity-mismatch");
+			const nano = BigInt(millis) * 1000000n;
+			if (nano < cutoff) hold("original-start-before-cutoff");
+			if (earliestLoadedTurn === void 0 || nano < earliestLoadedTurn) earliestLoadedTurn = nano;
+		}
+	};
 }
 
 //#endregion
@@ -35607,7 +36328,7 @@ function parseSession(lines) {
 //#endregion
 //#region src/trace.ts
 init_esm$2();
-async function loadSession(file) {
+async function loadSession(file, eligibility) {
 	const lines = [];
 	const input = createReadStream(file, { encoding: "utf-8" });
 	for await (const raw of createInterface({
@@ -35617,9 +36338,18 @@ async function loadSession(file) {
 		const trimmed = raw.trim();
 		if (!trimmed) continue;
 		try {
-			lines.push(JSON.parse(trimmed));
-		} catch {}
+			const line = JSON.parse(trimmed);
+			if (eligibility) {
+				if (!line || typeof line !== "object" || typeof line.timestamp !== "string" || !Number.isFinite(Date.parse(line.timestamp))) throw new SessionEligibilityError("identity-mismatch");
+				if (!lines.length) eligibility.validateLoaded(line, createHash("sha256").update(raw).digest("hex"));
+				else if (line.type === "session_meta") throw new SessionEligibilityError("lineage-unresolved");
+			}
+			lines.push(line);
+		} catch (error) {
+			if (eligibility) throw error instanceof SessionEligibilityError ? error : new SessionEligibilityError("identity-mismatch");
+		}
 	}
+	if (eligibility && !lines.length) eligibility.validateLoaded(void 0, void 0);
 	return lines;
 }
 async function readSessionMeta(file) {
@@ -36068,7 +36798,12 @@ async function ancestorTurnIdsOf(sessionMeta, index) {
 	return owned;
 }
 async function convertRollout(rolloutFile, options) {
-	const { sessionMeta, turns } = parseSession(await loadSession(rolloutFile));
+	const { sessionMeta, turns } = parseSession(await loadSession(rolloutFile, options.eligibility));
+	if (options.eligibility) {
+		for (const turn of turns) options.eligibility.validateTurnStart(turn.startTime);
+		if (options.parentObservation || options.parentSpanContext || sessionMeta.isSubagentThread) throw new SessionEligibilityError("lineage-unresolved");
+		await options.eligibility.check();
+	}
 	const historyPrefixes = [];
 	{
 		const seen = [];
@@ -36078,7 +36813,10 @@ async function convertRollout(rolloutFile, options) {
 		}
 	}
 	debugLog(`parsed ${turns.length} turn(s) from ${path$1.basename(rolloutFile)}`);
-	const subagentIndex = options.subagentIndex ?? await buildSubagentIndex(rolloutFile, { includeEarlierDays: sessionMeta.isSubagentThread === true });
+	const subagentIndex = options.subagentIndex ?? (options.eligibility ? {
+		byParent: /* @__PURE__ */ new Map(),
+		byThread: /* @__PURE__ */ new Map()
+	} : await buildSubagentIndex(rolloutFile, { includeEarlierDays: sessionMeta.isSubagentThread === true }));
 	const seenThreadIds = options.seenThreadIds ?? /* @__PURE__ */ new Set();
 	seenThreadIds.add(sessionMeta.sessionId);
 	const announced = new Set(turns.flatMap((t) => t.subagentThreadIds));
@@ -36136,6 +36874,7 @@ async function convertRollout(rolloutFile, options) {
 			continue;
 		}
 		if (uploaded.has(turn.turnId)) continue;
+		if (options.eligibility) await options.eligibility.check();
 		const parentSpanContext = options.parentSpanContext ?? await seededTraceParent(options.config, sessionMeta, turnIndex + 1);
 		const emit = () => emitTurn(turn, sessionMeta, {
 			config: options.config,
@@ -36182,13 +36921,14 @@ let failOnError = process.env.LANGFUSE_CODEX_FAIL_ON_ERROR === "true";
 * `LANGFUSE_CODEX_FAIL_ON_ERROR=true` while testing if you want Codex to report
 * hook failures instead.
 */
-async function runHook() {
+async function runHook(approved) {
 	setDefaultResultOrder("ipv4first");
 	if (process.env.LANGFUSE_CODEX_WORKER_JOB) {
-		await runWorker(process.env.LANGFUSE_CODEX_WORKER_JOB);
+		await runWorker(process.env.LANGFUSE_CODEX_WORKER_JOB, approved);
 		return;
 	}
 	if (process.env.LANGFUSE_CODEX_SCAN_QUEUE === "true") {
+		if (approved) throw new Error("verified export cannot spawn unbound workers");
 		const directory = path$1.join(os$1.homedir(), ".codex", "langfuse-queue");
 		const files = await fs$1.readdir(directory).catch((error) => {
 			if (error.code === "ENOENT") return [];
@@ -36203,14 +36943,14 @@ async function runHook() {
 	} catch (error) {
 		return;
 	}
-	if (process.env.LANGFUSE_CODEX_ASYNC !== "false" && hookInput.transcript_path) {
+	if (!approved && process.env.LANGFUSE_CODEX_ASYNC !== "false" && hookInput.transcript_path) {
 		const config = await getConfig();
 		if (config.enabled && config.public_key && config.secret_key) {
 			await queueHook(hookInput);
 			return;
 		}
 	}
-	await exportHook(hookInput);
+	await exportHook(hookInput, false, approved);
 }
 async function queueHook(input) {
 	const directory = path$1.join(os$1.homedir(), ".codex", "langfuse-queue");
@@ -36248,8 +36988,17 @@ function startWorker(job) {
 		}
 	}).unref();
 }
-async function runWorker(job) {
+async function runWorker(job, approved) {
 	const lock = `${job}.lock`;
+	let prechecked;
+	if (approved?.eligibility) {
+		prechecked = await fs$1.readFile(job, "utf8").catch((error) => {
+			if (error.code === "ENOENT") return void 0;
+			throw error;
+		});
+		if (prechecked === void 0) return;
+		await (await bindSessionEligibility(approved.eligibility, JSON.parse(prechecked))).check();
+	}
 	for (let attempt = 0; attempt < 2; attempt++) try {
 		await fs$1.mkdir(lock);
 		await fs$1.writeFile(path$1.join(lock, "pid"), String(process.pid));
@@ -36283,7 +37032,8 @@ async function runWorker(job) {
 				throw error;
 			}
 			try {
-				await exportHook(JSON.parse(contents), true);
+				if (prechecked !== void 0 && contents !== prechecked) throw new SessionEligibilityError("identity-mismatch");
+				await exportHook(JSON.parse(contents), true, approved);
 				if (await fs$1.readFile(job, "utf8") === contents) {
 					await fs$1.unlink(job);
 					await fs$1.rm(`${job}.status`, { force: true });
@@ -36291,6 +37041,13 @@ async function runWorker(job) {
 				}
 				delay = 1e3;
 			} catch (error) {
+				if (approved) {
+					await fs$1.writeFile(`${job}.status`, JSON.stringify({
+						state: error instanceof SessionEligibilityError ? "eligibility-held" : "verification-held",
+						...error instanceof RootHostEvidenceError || error instanceof SessionEligibilityError ? { reason: error.code } : {}
+					}), { mode: 384 });
+					return;
+				}
 				const previous = await fs$1.readFile(`${job}.status`, "utf8").then((value) => JSON.parse(value)).catch(() => ({ attempts: 0 }));
 				const retryInMs = Math.floor(delay * (.75 + Math.random() * .5));
 				await fs$1.writeFile(`${job}.status`, JSON.stringify({
@@ -36310,7 +37067,8 @@ async function runWorker(job) {
 		});
 	}
 }
-async function exportHook(hookInput, reportFailure = false) {
+async function exportHook(hookInput, reportFailure = false, approved) {
+	const gate = approved?.eligibility ? await bindSessionEligibility(approved.eligibility, hookInput) : void 0;
 	const config = await getConfig();
 	setDebug(config.debug);
 	failOnError = config.fail_on_error;
@@ -36329,18 +37087,23 @@ async function exportHook(hookInput, reportFailure = false) {
 		return;
 	}
 	const parentSpanContext = readExternalParentSpanContext(process.env, config.fail_on_error);
+	if (gate && parentSpanContext) throw new SessionEligibilityError("lineage-unresolved");
 	if (parentSpanContext && config.trace_seed) debugLog("trace_seed ignored: an external parent trace context takes precedence");
 	const transcriptPath = hookInput.transcript_path;
-	const instrumentation = setupInstrumentation(config, transcriptPath);
+	const instrumentation = setupInstrumentation(config, transcriptPath, approved, gate);
 	let failure;
 	try {
 		await convertRollout(transcriptPath, {
 			config,
 			parentSpanContext,
 			stoppedTurnId: hookInput.turn_id ?? void 0,
+			eligibility: gate,
 			onProgress: instrumentation.flush,
 			onTurnExported: async (turnId) => {
 				await instrumentation.flush();
+				if (gate) await gate.check();
+				await instrumentation.verifiedTurnCheckpoint?.();
+				if (gate) await gate.check();
 				await markTurnUploaded(transcriptPath, turnId);
 			}
 		});
@@ -36354,8 +37117,9 @@ async function exportHook(hookInput, reportFailure = false) {
 		failure ??= error;
 		debugLog("error during flush/shutdown:", error);
 	}
+	if (gate?.holdReason()) throw gate.holdReason();
 	if (failure) {
-		if (config.fail_on_error || reportFailure) throw failure;
+		if (failure instanceof SessionEligibilityError || config.fail_on_error || reportFailure) throw failure;
 		debugLog("export incomplete; leaving the remaining turns unmarked so they stay retryable");
 	}
 }
