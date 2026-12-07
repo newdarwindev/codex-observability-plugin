@@ -9,7 +9,7 @@ type Status = "missing" | "never-submitted" | "submission-uncertain" | "accepted
 
 const keyPattern = /^[0-9a-f]{64}$/;
 const stages = ["intent", "sending", "partial"] as const;
-type Stage = typeof stages[number];
+type Stage = (typeof stages)[number];
 
 function code(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException)?.code;
@@ -31,7 +31,10 @@ export class AttemptJournal {
   }
 
   private async syncDirectory(): Promise<void> {
-    const dir = await open(this.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const dir = await open(
+      this.directory,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
     try {
       await dir.sync();
     } finally {
@@ -42,15 +45,22 @@ export class AttemptJournal {
   private async get(base: string, binding: string, stage: Stage): Promise<boolean> {
     let file;
     try {
-      file = await open(base + "." + stage, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      file = await open(
+        base + "." + stage,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
     } catch (error) {
       if (code(error) === "ENOENT") return false;
       throw error;
     }
     try {
       const info = await file.stat();
-      if (!info.isFile() || info.size > 1024 || (info.mode & 0o077) !== 0 ||
-          info.uid !== process.getuid?.()) {
+      if (
+        !info.isFile() ||
+        info.size > 1024 ||
+        (info.mode & 0o077) !== 0 ||
+        info.uid !== process.getuid?.()
+      ) {
         throw new Error("unsafe attempt journal record");
       }
       const v: RecordValue = JSON.parse(await file.readFile("utf8"));
@@ -79,7 +89,7 @@ export class AttemptJournal {
         // submit only after this invocation wins and fsyncs the directory.
         await link(temporary, destination);
       } catch (error) {
-        if (code(error) !== "EEXIST" || !await this.get(base, binding, stage)) throw error;
+        if (code(error) !== "EEXIST" || !(await this.get(base, binding, stage))) throw error;
         return false;
       }
       await this.syncDirectory();
@@ -98,7 +108,7 @@ export class AttemptJournal {
   /** Exactly one process can cross the durable submission barrier for a key. */
   async claimSubmission(key: string, binding: string): Promise<boolean> {
     const base = await this.base(key, binding);
-    if (!await this.get(base, binding, "intent")) throw new Error("missing attempt intent");
+    if (!(await this.get(base, binding, "intent"))) throw new Error("missing attempt intent");
     // Even after a competing process's successful link is visible, make the
     // prerequisite durable before creating the sending barrier ourselves.
     await this.syncDirectory();
@@ -107,7 +117,7 @@ export class AttemptJournal {
 
   async recordPartial(key: string, binding: string): Promise<void> {
     const base = await this.base(key, binding);
-    if (!await this.get(base, binding, "sending")) throw new Error("missing submission barrier");
+    if (!(await this.get(base, binding, "sending"))) throw new Error("missing submission barrier");
     await this.put(base, binding, "partial");
   }
 
@@ -120,8 +130,10 @@ export class AttemptJournal {
     for (const stage of [...stages].reverse()) {
       if (await this.get(base, binding, stage)) present.add(stage);
     }
-    if (present.has("partial") && !present.has("sending") ||
-        present.has("sending") && !present.has("intent")) {
+    if (
+      (present.has("partial") && !present.has("sending")) ||
+      (present.has("sending") && !present.has("intent"))
+    ) {
       throw new Error("missing attempt journal predecessor");
     }
     if (present.has("partial")) return "accepted-incomplete";

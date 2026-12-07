@@ -93,7 +93,6 @@ only limits which local sessions may proceed. It does not implement collector
 content projection, change media policy, or cover the standalone legacy
 recovery script until separately integrated.
 
-
 Run `python3 plugins/tracing/scripts/monitor_delivery.py <CA certificate>` on an independent timer. It writes `~/.codex/langfuse-monitor.json` with queue depth, oldest pending age, failed attempts, media failures, the latest verified backend receipt, and p95 backend visibility delay for up to 20 recent completed turns. It prints an alert and exits with status 2 when a turn or media upload stays pending for more than 60 seconds, or a checkpointed recent turn is not visible after 60 seconds. The healthy-network visibility target is p95 below 10 seconds. The monitor reads credentials from `~/.codex/langfuse.json` and passes them to `curl` through standard input.
 
 ## Contributing

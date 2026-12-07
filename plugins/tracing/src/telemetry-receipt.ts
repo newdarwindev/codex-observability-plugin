@@ -29,8 +29,12 @@ export type Receipt = {
 };
 
 function matches(value: unknown, width: number): value is string {
-  return typeof value === "string" && value.length === width &&
-    /^[0-9a-f]+$/.test(value) && /[1-9a-f]/.test(value);
+  return (
+    typeof value === "string" &&
+    value.length === width &&
+    /^[0-9a-f]+$/.test(value) &&
+    /[1-9a-f]/.test(value)
+  );
 }
 
 function identities(rows: readonly Identity[]): Set<string> {
@@ -47,7 +51,12 @@ function identities(rows: readonly Identity[]): Set<string> {
 }
 
 export function summarizeReceipt(binding: Binding, batches: readonly Batch[]): Receipt {
-  if (!binding.project || !binding.attempt || !identities(binding.expected).size || !batches.length) {
+  if (
+    !binding.project ||
+    !binding.attempt ||
+    !identities(binding.expected).size ||
+    !batches.length
+  ) {
     throw new Error("incomplete telemetry receipt binding");
   }
   let full = 0;
@@ -59,8 +68,13 @@ export function summarizeReceipt(binding: Binding, batches: readonly Batch[]): R
   for (const batch of batches) {
     switch (batch.kind) {
       case "accepted":
-        if (!Number.isSafeInteger(batch.sent) || !Number.isSafeInteger(batch.rejected) ||
-            batch.sent < 1 || batch.rejected < 0 || batch.rejected > batch.sent) {
+        if (
+          !Number.isSafeInteger(batch.sent) ||
+          !Number.isSafeInteger(batch.rejected) ||
+          batch.sent < 1 ||
+          batch.rejected < 0 ||
+          batch.rejected > batch.sent
+        ) {
           throw new Error("invalid OTLP acknowledgement counts");
         }
         full += batch.rejected === 0 ? 1 : 0;
@@ -85,7 +99,10 @@ export function summarizeReceipt(binding: Binding, batches: readonly Batch[]): R
   // Preserve a known partial even if a later request failed. Neither a
   // partially accepted response nor an ambiguous submission permits replay.
   let state: State;
-  if (partialRejections > 0 || (full > 0 && (unknown || hard || submitted !== binding.expected.length))) {
+  if (
+    partialRejections > 0 ||
+    (full > 0 && (unknown || hard || submitted !== binding.expected.length))
+  ) {
     state = "accepted-incomplete";
   } else if (unknown) {
     state = "delivery-unknown";
@@ -100,8 +117,11 @@ export function summarizeReceipt(binding: Binding, batches: readonly Batch[]): R
 }
 
 export function mayRepeatBatch(receipt: Receipt): boolean {
-  return receipt.version === 1 && receipt.state === "retryable-before-submit" &&
-    receipt.partialRejections === 0;
+  return (
+    receipt.version === 1 &&
+    receipt.state === "retryable-before-submit" &&
+    receipt.partialRejections === 0
+  );
 }
 
 export type Readback = {
@@ -113,11 +133,13 @@ export type Readback = {
 
 /** Call only with trustworthy evidence from the dedicated storage reader. */
 export function observeStored(receipt: Receipt, evidence: Readback): Receipt {
-  if (receipt.version !== 1 ||
-      !["accepted-incomplete", "awaiting-readback", "delivery-unknown"].includes(receipt.state) ||
-      evidence.source !== "independent-storage" ||
-      receipt.binding.project !== evidence.project ||
-      receipt.binding.attempt !== evidence.attempt) {
+  if (
+    receipt.version !== 1 ||
+    !["accepted-incomplete", "awaiting-readback", "delivery-unknown"].includes(receipt.state) ||
+    evidence.source !== "independent-storage" ||
+    receipt.binding.project !== evidence.project ||
+    receipt.binding.attempt !== evidence.attempt
+  ) {
     return receipt;
   }
   const expected = identities(receipt.binding.expected);
